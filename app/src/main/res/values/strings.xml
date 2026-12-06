@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Wealth Manager</string>
+    <string name="tab_ledger">Home</string>
+    <string name="tab_expenses">Expenses</string>
+    <string name="tab_wealth">Wealth</string>
+    <string name="tab_salary">Salary</string>
+    <string name="tab_vault">Tools</string>
+    <string name="tab_settings">Settings</string>
+    <string name="privacy_toggle_desc">Toggle privacy balance masking</string>
+    <string name="add_transaction_desc">Add transaction</string>
+    <string name="backup_encrypted_desc">Google Drive AES-256 backup and restore</string>
+    <string name="open_left_drawer_desc">Open navigation menu</string>
+    <string name="open_right_drawer_desc">Open quick tools drawer</string>
+    <string name="biometric_lock_title">Financial Dashboard Locked</string>
+    <string name="biometric_lock_subtitle">Authenticate with Biometrics or Device Lock to view sensitive balances</string>
+    <string name="unlock_with_biometrics">Unlock with Fingerprint / Face</string>
+    <string name="unlock_with_device_lock">Unlock with Device Screen Lock</string>
+    <string name="lock_dashboard_desc">Lock financial dashboard</string>
+    <string name="quick_open_expenses_title">Quick Open Expenses</string>
+    <string name="quick_open_expenses_subtitle">Log &amp; track expenses without unlocking sensitive balances</string>
+    <string name="unlock_full_app">Unlock App</string>
+    <string name="shortcut_quick_expenses_short">Quick Expenses</string>
+    <string name="shortcut_quick_expenses_long">Quick Open Expenses (No Unlock)</string>
+    <string name="widget_quick_expense_label">Quick Expense Tracker</string>
+    <string name="widget_quick_expense_desc">View today\'s spend &amp; log expenses without unlocking</string>
+</resources>

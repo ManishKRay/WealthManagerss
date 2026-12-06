@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "UserSyncProfile": {
+      "title": "UserSyncProfile",
+      "description": "Per-user private sync preferences storing device member label and currently linked household ID. No PII stored.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID matching document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User-chosen display name shown in household member list."
+        },
+        "deviceMemberLabel": {
+          "type": "string",
+          "description": "Default family member tag for expenses logged on this phone (e.g., Wife, Husband, Self)."
+        },
+        "activeHouseholdId": {
+          "type": "string",
+          "description": "Currently linked 8-character household invite code, or empty if unlinked."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "deviceMemberLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FamilyHousehold": {
+      "title": "FamilyHousehold",
+      "description": "Shared household group linking up to 6 authenticated family member phones (e.g., Wife and Husband) for automatic real-time expense sync.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Household display name."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the creator who can lock/unlock invites or rename the household."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1 to 6) of authenticated Firebase Auth UIDs belonging to this household."
+        },
+        "memberLabels": {
+          "type": "object",
+          "description": "Map of UID to family member label (e.g., Wife, Husband)."
+        },
+        "joinOpen": {
+          "type": "boolean",
+          "description": "Whether new family members can currently join using the 8-char household code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "name",
+        "ownerId",
+        "memberUids",
+        "memberLabels",
+        "joinOpen",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedHouseholdExpense": {
+      "title": "SharedHouseholdExpense",
+      "description": "Real-time synced expense or income entry shared across linked phones in a FamilyHousehold.",
+      "type": "object",
+      "properties": {
+        "householdId": {
+          "type": "string",
+          "description": "Parent household ID."
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the spouse/member who created this entry."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized household member UIDs (1 to 6) enabling secure list queries without parent get() lookups."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["EXPENSE", "INCOME"],
+          "description": "Transaction type."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Positive transaction amount."
+        },
+        "category": {
+          "type": "string",
+          "description": "Expense or income category."
+        },
+        "merchantOrNote": {
+          "type": "string",
+          "description": "Merchant name or description."
+        },
+        "dateMillis": {
+          "type": "integer",
+          "description": "Transaction timestamp in epoch milliseconds."
+        },
+        "profileTag": {
+          "type": "string",
+          "description": "Profile tag (e.g., Personal, Family)."
+        },
+        "familyMember": {
+          "type": "string",
+          "description": "Member label who made the entry (e.g., Wife, Husband, Self)."
+        },
+        "tags": {
+          "type": "string",
+          "description": "Space-separated optional hashtags."
+        },
+        "reimbursementStatus": {
+          "type": "string",
+          "enum": ["NONE", "PENDING", "REIMBURSED"],
+          "description": "Reimbursement claim status."
+        },
+        "deleted": {
+          "type": "boolean",
+          "description": "Soft-delete flag synced across phones."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "householdId",
+        "authorUid",
+        "memberUids",
+        "type",
+        "amount",
+        "category",
+        "merchantOrNote",
+        "dateMillis",
+        "profileTag",
+        "familyMember",
+        "tags",
+        "reimbursementStatus",
+        "deleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSyncProfile" },
+      "description": "Private per-user sync profile scoped strictly to request.auth.uid."
+    },
+    "/households/{householdId}": {
+      "schema": { "$ref": "#/entities/FamilyHousehold" },
+      "description": "Shared family household linking Wife, Husband, and family members by invite code."
+    },
+    "/households/{householdId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/SharedHouseholdExpense" },
+      "description": "Real-time synced household expenses visible only to household memberUids."
+    }
+  }
+}

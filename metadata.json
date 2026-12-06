@@ -1,0 +1,6 @@
+{
+  "name": "Wealth Manager",
+  "description": "Personal Finance, Bank & App Wallet Balance Tracking, Day-to-Day Expenses, Recurring Bills, Gold/Silver Bullion, Investments, Salary & DA Arrear Tracker, Insurance Vault, Biometric/PIN Lock, and AES-256 Encrypted Backup",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

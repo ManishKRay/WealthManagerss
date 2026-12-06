@@ -1,0 +1,217 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'deviceMemberLabel', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'displayName', 'deviceMemberLabel', 'activeHouseholdId', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.deviceMemberLabel is string && data.deviceMemberLabel.size() >= 1 && data.deviceMemberLabel.size() <= 40 &&
+             (!('activeHouseholdId' in data) || data.activeHouseholdId == null || (data.activeHouseholdId is string && data.activeHouseholdId.size() <= 32 && data.activeHouseholdId.matches('^[A-Z0-9]*$'))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHousehold(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'memberUids', 'memberLabels', 'joinOpen', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['name', 'ownerId', 'memberUids', 'memberLabels', 'joinOpen', 'createdAt', 'updatedAt']) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 6 &&
+             data.memberUids[0] is string &&
+             data.memberLabels is map && data.memberLabels.size() <= 6 &&
+             data.joinOpen is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSharedExpense(data, householdId) {
+      return data.keys().hasAll([
+               'householdId', 'authorUid', 'memberUids', 'type', 'amount',
+               'category', 'merchantOrNote', 'dateMillis', 'profileTag',
+               'familyMember', 'tags', 'reimbursementStatus', 'deleted',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'householdId', 'authorUid', 'memberUids', 'type', 'amount',
+               'category', 'merchantOrNote', 'dateMillis', 'profileTag',
+               'familyMember', 'tags', 'reimbursementStatus', 'deleted',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.householdId is string && data.householdId == householdId && data.householdId.size() >= 1 && data.householdId.size() <= 32 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 6 &&
+             data.memberUids[0] is string &&
+             data.type is string && data.type in ['EXPENSE', 'INCOME'] &&
+             data.amount is number && data.amount > 0 && data.amount <= 1000000000 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.merchantOrNote is string && data.merchantOrNote.size() <= 200 &&
+             data.dateMillis is int && data.dateMillis > 0 &&
+             data.profileTag is string && data.profileTag.size() >= 1 && data.profileTag.size() <= 40 &&
+             data.familyMember is string && data.familyMember.size() >= 1 && data.familyMember.size() <= 40 &&
+             data.tags is string && data.tags.size() <= 120 &&
+             data.reimbursementStatus is string && data.reimbursementStatus in ['NONE', 'PENDING', 'REIMBURSED'] &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- 1. Private Per-User Sync Profile ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid;
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'deviceMemberLabel', 'activeHouseholdId', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- 2. Shared Family Household ---
+    match /households/{householdId} {
+      allow get: if isSignedIn() &&
+                    isValidId(householdId) &&
+                    (request.auth.uid in existing().memberUids || existing().joinOpen == true);
+
+      // Client MUST query .whereArrayContains("memberUids", uid)
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(householdId) &&
+                       householdId.matches('^[A-Z0-9]{6,16}$') &&
+                       isValidHousehold(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid;
+
+      allow update: if isSignedIn() &&
+                       isValidId(householdId) &&
+                       isValidHousehold(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Owner updates household name, invite lock, member labels, or removes a member
+                         (
+                           existing().ownerId == request.auth.uid &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'joinOpen', 'memberLabels', 'memberUids', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Spouse / family member joins an open household by adding ONLY their own UID
+                         (
+                           existing().joinOpen == true &&
+                           !(request.auth.uid in existing().memberUids) &&
+                           existing().memberUids.size() < 6 &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'memberLabels', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 3: Existing non-owner member updates their own label or leaves the household
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           existing().ownerId != request.auth.uid && (
+                             (
+                               incoming().memberUids == existing().memberUids &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'memberLabels', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                               existing().memberUids.hasAll(incoming().memberUids) &&
+                               !(request.auth.uid in incoming().memberUids) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'memberUids', 'memberLabels', 'updatedAt'
+                               ])
+                             )
+                           )
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(householdId) && existing().ownerId == request.auth.uid;
+
+      // --- 3. Real-Time Shared Expenses Subcollection ---
+      match /expenses/{expenseId} {
+        allow get: if isSignedIn() &&
+                      isValidId(householdId) &&
+                      isValidId(expenseId) &&
+                      request.auth.uid in existing().memberUids;
+
+        // Denormalized memberUids avoids O(n) parent get() in list queries.
+        // Client MUST query .whereArrayContains("memberUids", uid).
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         isValidSharedExpense(incoming(), householdId) &&
+                         incoming().authorUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         exists(/databases/$(database)/documents/households/$(householdId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/households/$(householdId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+                         isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         isValidSharedExpense(incoming(), householdId) &&
+                         request.auth.uid in existing().memberUids &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().householdId == existing().householdId &&
+                         incoming().authorUid == existing().authorUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           // Action: Member edits expense, soft-deletes it, or syncs updated household memberUids
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'type', 'amount', 'category', 'merchantOrNote', 'dateMillis',
+                             'profileTag', 'familyMember', 'tags', 'reimbursementStatus',
+                             'deleted', 'memberUids', 'updatedAt'
+                           ])
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidId(householdId) &&
+                         isValidId(expenseId) &&
+                         request.auth.uid in existing().memberUids;
+      }
+    }
+  }
+}
