@@ -922,7 +922,7 @@ fun LazyListScope.dataManagementTabItems(
                     )
                 }
                 Text(
-                    text = "Turn ON on family members' phones sharing the same Expenses Gmail: they can freely add, edit, and live-sync daily expenses, while Reset/Wipe, Overwrite-Restore, Household Disconnect, and Private Wealth Backups remain strictly locked (requires Owner Biometric/PIN to disable).",
+                    text = "Turn ON on family members' phones sharing the same Expenses Gmail: they can freely add, edit, and sync daily expenses via Google Drive, while Reset/Wipe, Restore, Account Disconnect, and Private Wealth Backups remain strictly locked (requires Owner Biometric/PIN to disable).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

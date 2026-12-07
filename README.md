@@ -1,50 +1,62 @@
 # Wealth Manager
 
-A privacy-first personal and household finance Android application built with **Kotlin**, **Jetpack Compose (Material 3)**, **Room**, and **Firebase Firestore**. Designed for families to track daily expenses, sync household spending live across two phones (Husband & Wife), and manage complete personal wealth—banks, properties, bank lockers, investments, loans, salary, insurance, and tax readiness—in one secure place.
+A privacy-first personal and household finance Android application built with **Kotlin**, **Jetpack Compose (Material 3)**, **Room (SQLite)**, and **Google Drive API v3** backup & restore. Designed for individuals and families to track day-to-day expenses across multiple phones and manage complete personal wealth—banks, investments, properties, bank lockers, loans, salary, insurance policies, and tax readiness—in one secure, customizable app.
 
 ---
 
 ## Key Features
 
-### 1. Day-to-Day Expenses & Two-Phone Family Sync
+### 1. Day-to-Day Expenses & Family Multi-Phone Google Drive Sync
 - **Fast Quick-Entry Bar**: Log daily expenses and income with automatic title-case formatting, smart auto-categorization, duplicate-entry detection, voice quick-log, and on-device ML Kit receipt OCR scanning.
-- **Multi-Member Household Tagging**: Tag and filter entries by **Husband**, **Wife**, **Self**, or custom family members, with optional **Expenses-Only Mode** and **Quick Open Expenses** bypass (log expenses without unlocking sensitive balances).
-- **Automatic Instant Live Sync (Firebase Firestore + Google Sign-In)**:
-  - Both spouses sign in with Google on their own phones and link once using a private 8-character household invite code.
-  - Every expense added, edited, or deleted on either phone appears live on both phones in real time.
-  - Owners can lock household invites once linked, and strict zero-trust Firestore rules isolate each household's data.
-- **100% Offline AES-256 File Sync (Optional)**: Export and smart-merge encrypted `.dvexp` files over WhatsApp, Quick Share, or a shared Google Drive folder without using cloud sync.
-- **Budgets, Bills, Subscriptions, Utilities & Reports**: Track category budgets, member spend limits, recurring bills, household utility attendance (milk/maid/newspaper), trip splits, and export CSV/PDF household reports.
+- **Carry Forward & Fiscal Year Engine**: Optional month-to-month / day-to-day opening balance carry forward, one-tap carryforward recalculation, and configurable Fiscal Year (**April–March** or **January–December**).
+- **Family Member Management (Add / Rename / Delete)**:
+  - Add, rename, or delete family members (e.g., **Husband**, **Wife**, **Father**, **Mother**, or custom names).
+  - Renaming a member automatically updates all past expenses and records.
+  - Deleting a member automatically reassigns all of their expenses and records under **Self** (nothing is lost).
+- **Family Member Protection Mode**: Lock Reset/Wipe, Restore, Account Disconnect, and Private Wealth access on a family member's phone while allowing them to freely log, edit, and sync daily expenses.
+- **Expenses-Only Mode & Quick Open Expenses**: Optional clean mode hiding Wealth/Salary/Tools tabs, plus Quick Open Expenses from the lock screen or home-screen widget without unlocking sensitive bank/wealth balances.
+- **Budgets, Bills, Subscriptions, Utilities & Reports**: Track category budgets, per-member spend limits, recurring bills, household utility attendance (milk/maid/newspaper), trip splits, custom/default categories, and export UTF-8 Excel (`.csv`) & PDF reports.
 
-### 2. Complete Wealth & Asset Portfolio
+### 2. Dual-Account Google Drive Backup & Restore
+All backups are saved directly in your own Google Drive inside the **`WealthManager_Backup/`** folder (never third-party cloud storage), with **zero manual backup passwords** required:
+- **Account #1 — Expenses Google Drive (`wealthmanager_expenses_backup.json`)**:
+  - Smart two-phone merge sync so multiple family phones linked to the same Expenses Gmail merge entries cleanly without overwriting each other.
+  - Includes **Auto-Fetch & Sync Expenses on Drive** toggle, one-tap **Sync Now**, **Restore**, and top-bar quick sync button right beside Search.
+- **Account #2 — Wealth, Salary & Policies Google Drive (`wealthmanager_wealth_vault.wmbackup`)**:
+  - Backs up and restores full Wealth, Banks, Investments, Salary Slips, Insurance Policies, Loans, Properties, Lockers, Documents, Budgets, and Transactions.
+  - Automatically **AES-256-GCM encrypted** with your linked Google account.
+  - Supports **separate Gmail accounts** (to keep private Wealth separate from family Expenses) **or the same Gmail for both** (stored cleanly as two independent files).
+  - Includes **Auto-Fetch Latest Drive Backup** toggle, **Back Up**, **Restore**, and **Save as Excel (`.csv`)**.
+
+### 3. Complete Wealth & Asset Portfolio
 - **Bank Accounts & Wallets**: Savings, Current, Cash, App Wallets, and Credit Cards with interest slab calculations and balance tracking.
-- **Property Portfolio**: Track residential, commercial, and land properties with purchase vs. current market value, appreciation, monthly rental income logging, annual property tax tracking & auto-rolling reminders, registry/title notes, and nominee audit integration.
-- **Bank Lockers**: Record bank locker branch, locker number, size, annual rent, renewal reminders, linked account, key holder, and nominee details.
-- **Investments & Bullion**: Mutual Funds, Stocks, FDs, RDs, Bonds, NPS, Sovereign Gold Bonds (SGB), Gold/Silver bullion, and Crypto holdings, with optional live price/NAV refresh and CSV/PDF portfolio statement import.
-- **Loans & Liabilities**: Track EMIs, principal reductions, debt payoff comparisons, and live net-worth snapshots.
+- **Property Portfolio**: Track residential, commercial, and land properties with purchase vs. current market value, appreciation, monthly rental income, annual property tax reminders, registry/title notes, and nominee audit integration.
+- **Bank Lockers**: Record bank branch, locker number, size, annual rent, renewal reminders, key holder, and nominee details.
+- **Investments & Bullion**: Mutual Funds, Stocks, FDs, RDs, Bonds, NPS, Sovereign Gold Bonds (SGB), Gold/Silver bullion, and Crypto holdings with optional live NAV/price refresh and CSV/PDF portfolio statement import.
+- **Loans & Liabilities**: Track EMIs, principal reductions, debt payoff comparisons, and net-worth snapshots.
 
-### 3. Salary, DA Arrears & Family Income
+### 4. Salary, DA Arrears & Family Income
 - Track salary slips, increments, DA arrears, and extra/miscellaneous income for Self and family members.
 
-### 4. Vault, Insurance, Tax & Calculators
+### 5. Tools, Insurance Vault, Tax & Calculators
 - **Insurance & Document Vault**: Store policy details, renewal reminders, nominee coverage audits, and compressed policy/document attachments.
-- **Maintenance Logs**: Track Vehicle (Fuel, Service, PUC/Insurance) and Home maintenance logs with optional one-tap expense logging.
-- **Tax & CA Pack**: Capital gains & dividend tracker, tax summary helpers, and SIP/FIRE/RD/EMI calculators.
+- **Maintenance Logs**: Track Vehicle (Fuel, Service, PUC/Insurance) and Home maintenance logs with one-tap expense logging.
+- **Tax & Calculators**: Capital gains & dividend tracker, CA tax summary exports, and SIP / FIRE / RD / EMI calculators.
 
-### 5. Privacy & Security Architecture
-- **Biometric & Vault PIN Lock**: Hardware-backed Fingerprint/Face/Device Lock with optional backup Vault PIN and Decoy mode.
-- **Privacy Balance Masking**: One-tap eye toggle to hide sensitive amounts on screen.
-- **AES-256-GCM Encrypted Backups**: User-owned encrypted backup/restore files stored locally or in your own Google Drive.
-- **Zero-Trust Cloud Isolation**: Only linked household members authenticated via Google Sign-In can read or write shared household expenses; private wealth records stay strictly on-device in Room SQLite.
+### 6. Personalization, Quick Settings & Security
+- **Tabbed Settings**: Quick Settings (Currency, Biometric Lock, Quick Controls, Auto-Fetch Expenses Drive Backup, Privacy Mask), Backup & Export, Theme & Fonts (**Light / Dark / AMOLED**, custom **HSV Color Wheel Studio**, 6 bundled fonts), Data Management, Profile & Lock, and Modules.
+- **Biometric, Vault PIN & Decoy Lock**: Hardware-backed Fingerprint/Face/Device Lock with optional PIN fallback, auto-lock timer, and Decoy vault mode.
+- **Privacy Balance Masking**: One-tap eye toggle in the top bar to mask all currency amounts across the app.
+- **Offline Reminders & Home Widget**: 100% local bill/EMI/policy notifications and a Quick Expense home-screen widget.
 
 ---
 
 ## Tech Stack
 
 - **Language & UI**: Kotlin, Jetpack Compose, Material Design 3, Edge-to-Edge Window Insets
-- **Local Storage**: AndroidX Room (SQLite) & Jetpack DataStore Preferences
-- **Cloud Live Sync**: Firebase Authentication (Google Sign-In via Jetpack Credential Manager) & Cloud Firestore
-- **Security**: AndroidX BiometricPrompt, AES-256-GCM (`VaultCryptoManager`)
+- **Local Persistence**: AndroidX Room (SQLite) & Jetpack DataStore Preferences
+- **Google Drive Sync & Auth**: Google Play Services `Identity.getAuthorizationClient` (OAuth 2.0 `drive.file` & `userinfo.email` scopes) + Google Drive REST API v3 via OkHttp
+- **Security**: AndroidX `BiometricPrompt`, AES-256-GCM (`VaultCryptoManager`), PBKDF2-HMAC-SHA256 PIN hashing
 - **Utilities**: ML Kit Text Recognition (on-device receipt OCR), PDFBox Android, Coil, OkHttp, Android App Widget (`QuickExpenseWidgetProvider`)
 
 ---
@@ -54,55 +66,54 @@ A privacy-first personal and household finance Android application built with **
 ```text
 ├── app/
 │   ├── src/main/java/com/example/
-│   │   ├── MainActivity.kt               # Root navigation, biometric gate, & auth-gated live sync wiring
+│   │   ├── MainActivity.kt               # Root navigation, biometric gate, top-bar Drive sync & consent launcher
 │   │   ├── data/
 │   │   │   ├── local/                    # Room database, entities, and DAOs
-│   │   │   ├── cloud/                    # Firebase Auth (Credential Manager) & Firestore live sync repository
-│   │   │   ├── preferences/              # DataStore user preferences & module toggles
-│   │   │   ├── security/                 # Biometric helper, AES-256 crypto, backup & offline sync
-│   │   │   ├── export/                   # CSV/PDF reports & portfolio statement parsers
+│   │   │   ├── drive/                    # Google Drive OAuth2 & Drive REST API v3 backup/merge manager
+│   │   │   ├── preferences/              # DataStore user preferences, tab memory & module toggles
+│   │   │   ├── security/                 # Biometric helper & AES-256-GCM vault encryption
+│   │   │   ├── export/                   # Excel CSV / PDF reports & portfolio statement parsers
 │   │   │   └── network/                  # Live market/NAV/bullion quote client
-│   │   ├── domain/                       # Calculators, household planning engine, & voice/receipt parser
+│   │   ├── domain/                       # Finance calculators, carryforward engine & voice/receipt parser
 │   │   ├── ui/
-│   │   │   ├── screens/                  # Ledger, Expenses, Wealth, Salary, Vault, Settings & Sync dialogs
-│   │   │   ├── components/               # FullBoxThemedDialog, category pickers, badges, & tab strips
-│   │   │   ├── theme/                    # Material 3 themes, accent studio, & typography
-│   │   │   └── viewmodel/                # DhanVaultViewModel & auth-gated FamilyLiveSyncViewModel
-│   │   ├── notifications/                # Local bill & renewal reminder receivers
+│   │   │   ├── screens/                  # Ledger, Expenses, Wealth, Salary, Vault, Settings & Drive dialogs
+│   │   │   ├── components/               # FullBoxThemedDialog, category pickers, HSV color picker & tab strips
+│   │   │   ├── theme/                    # Material 3 themes, accent studio & bundled typography
+│   │   │   └── viewmodel/                # DhanVaultViewModel & dual-account GoogleDriveSyncViewModel
+│   │   ├── notifications/                # Local bill, EMI & policy renewal reminder receivers
 │   │   └── widget/                       # Quick Expense home screen widget
 │   └── build.gradle.kts
-├── firebase-blueprint.json               # Firestore schema blueprint
-├── firestore.rules                       # Hardened zero-trust Firestore security rules
-├── firestore.test.js                     # Automated emulator security rule tests
-└── firebase.json                         # Single-database Firestore emulator configuration
+├── .github/workflows/build-apk.yml       # Signed Release APK build & automatic GitHub Releases workflow
+└── gradle/libs.versions.toml             # Centralized Gradle Version Catalog
 ```
 
 ---
 
-## Getting Started
+## Building & Releasing the APK
 
-### Prerequisites
-- Android Studio (Ladybug or newer) with JDK 11+
-- Android SDK 36 (minSdk 24, targetSdk 36)
-- A Firebase project with **Firestore** and **Google Sign-In** enabled (if using Live Cloud Sync)
+### Automated GitHub Release APK (GitHub Actions)
+Pushing to GitHub automatically triggers `.github/workflows/build-apk.yml`, which verifies the registered signing certificate SHA-1, builds the signed APK, and publishes it under **GitHub → Releases**.
 
-### Build & Run
-1. Clone the repository and open it in Android Studio.
-2. Place your Firebase `google-services.json` in `app/` and ensure `app/src/main/res/values/firebase_applet_config.xml` specifies your `firestore_database_id`.
-3. Build and install the debug APK:
-   ```bash
-   ./gradlew :app:assembleDebug
-   ```
+Configure these **GitHub Repository Secrets** (`Settings → Secrets and variables → Actions → New repository secret`):
+1. **`DEBUG_KEYSTORE_BASE64`** *(Required)*: Base64 contents of the registered `debug.keystore` matching the OAuth Android client SHA-1 (`10:71:15:67:5C:98:74:DC:0B:DA:F0:05:51:F3:B9:C0:EB:00:95:1D`).
+2. **`GOOGLE_SERVICES_JSON`** *(Required if `app/google-services.json` is not committed)*: Contents of `app/google-services.json`.
 
-### Running Firestore Security Rules Tests
-With Firebase CLI and Node.js installed:
-```bash
-firebase emulators:start --only firestore --project demo-no-project
-FIRESTORE_EMULATOR_HOST="127.0.0.1:8085" node --test firestore.test.js
-```
+### Google Cloud OAuth & Drive API Setup
+To enable Google Drive backup & restore for additional Gmail accounts or all users:
+1. Enable **Google Drive API** in Google Cloud Console for your project.
+2. In **Google Auth Platform → Audience**:
+   - Add family/personal Gmail accounts under **Test users** (up to 100 accounts immediately), **or**
+   - Complete **Branding** (app name, support email, app domain/privacy URL, developer contact) and click **Publish app** to allow any Gmail user.
+
+### Local Build (Android Studio / Gradle)
+- **Prerequisites**: Android Studio (Ladybug or newer), JDK 11/21, Android SDK 36 (`minSdk 24`, `targetSdk 36`).
+- Place `debug.keystore` in the project root and `google-services.json` in `app/`, then run:
+  ```bash
+  ./gradlew :app:assembleDebug
+  ```
 
 ---
 
 ## Privacy & Responsible Use Notice
 
-Wealth Manager is a neutral personal and household accounting tool built strictly for lawful personal budgeting, asset tracking, and tax readiness. All sensitive wealth records are stored locally on the user's device, optional backups are encrypted with user-controlled AES-256 keys, and users are solely responsible for the accuracy of their records and compliance with applicable local financial and tax laws.
+Wealth Manager is a neutral personal and household accounting tool built strictly for lawful personal budgeting, asset tracking, and tax readiness. All financial records live locally on your device in Room SQLite, Google Drive backups stay strictly inside your own Google Drive (`WealthManager_Backup/`), and private Wealth vault backups are encrypted with AES-256-GCM before upload.

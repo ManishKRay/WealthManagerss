@@ -1017,9 +1017,9 @@ fun DhanVaultApp(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
-                                        Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.AddToDrive, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Google Cloud Backup & Sync")
+                                        Text("Google Drive Backup & Restore")
                                     }
                                     if (prefs.isDashboardAuthRequired) {
                                         OutlinedButton(
