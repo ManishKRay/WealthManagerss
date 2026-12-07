@@ -80,6 +80,28 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidWealthBackup(data, userId) {
+      return data.keys().hasAll([
+               'ownerUid', 'backupVersion', 'sizeBytes', 'recordCount',
+               'deviceLabel', 'encryptedPayload', 'updatedAtMillis',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'backupVersion', 'sizeBytes', 'recordCount',
+               'deviceLabel', 'encryptedPayload', 'updatedAtMillis',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.ownerUid is string && data.ownerUid == userId && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.backupVersion is int && data.backupVersion >= 1 && data.backupVersion <= 10 &&
+             data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 1048576 &&
+             data.recordCount is int && data.recordCount >= 0 && data.recordCount <= 100000 &&
+             data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 60 &&
+             data.encryptedPayload is string && data.encryptedPayload.size() >= 1 && data.encryptedPayload.size() <= 920000 &&
+             data.updatedAtMillis is int && data.updatedAtMillis > 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- 1. Private Per-User Sync Profile ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -102,6 +124,32 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // --- 1B. Private Gmail-Linked AES-256 Encrypted Wealth Backups ---
+      match /wealth_backups/{backupId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(backupId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(backupId) &&
+                         request.auth.uid == userId &&
+                         isValidWealthBackup(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(backupId) &&
+                         request.auth.uid == userId &&
+                         isValidWealthBackup(incoming(), userId) &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'backupVersion', 'sizeBytes', 'recordCount', 'deviceLabel',
+                           'encryptedPayload', 'updatedAtMillis', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(backupId) && request.auth.uid == userId;
+      }
     }
 
     // --- 2. Shared Family Household ---

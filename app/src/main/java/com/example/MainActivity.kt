@@ -48,6 +48,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.cloud.FamilyLiveSyncRepository
 import com.example.data.cloud.attemptAutoSignIn
 import com.example.data.cloud.authStateFlow
+import com.example.data.cloud.getExpensesFirebaseAuth
+import com.example.data.cloud.getExpensesFirestore
+import com.example.data.cloud.getWealthFirebaseAuth
+import com.example.data.cloud.getWealthFirestore
 import com.example.data.local.AppDatabase
 import com.example.data.preferences.AppFontOption
 import com.example.data.preferences.ThemeMode
@@ -60,9 +64,9 @@ import com.example.ui.screens.*
 import com.example.ui.theme.DhanVaultTheme
 import com.example.ui.viewmodel.DhanVaultViewModel
 import com.example.ui.viewmodel.FamilyLiveSyncViewModel
+import com.example.ui.viewmodel.WealthCloudVaultViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 private enum class MainTab(
@@ -125,44 +129,64 @@ fun DhanVaultApp(
     val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Reactive Firebase Auth state + silent auto-sign-in for previously authorized Google accounts
-    val firebaseAuth = remember { Firebase.auth }
-    val firebaseUser by firebaseAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
+    // Dual Simultaneous Firebase Auth Sessions:
+    //  1) expensesAuth (Default FirebaseApp) -> Account #1: Expenses & Family Multi-Device Live Sync
+    //  2) wealthAuth (Secondary FirebaseApp) -> Account #2: Private Wealth, Salary, Policies, Banks & Assets
+    val expensesAuth = remember { getExpensesFirebaseAuth() }
+    val wealthAuth = remember(activity) { getWealthFirebaseAuth(activity) }
+    val firebaseUser by expensesAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = expensesAuth.currentUser)
+    val wealthUser by wealthAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = wealthAuth.currentUser)
     val credentialManager = remember(activity) { CredentialManager.create(activity) }
     val authScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        if (firebaseAuth.currentUser == null) {
+        if (expensesAuth.currentUser == null && wealthAuth.currentUser == null) {
             attemptAutoSignIn(
                 context = activity,
                 credentialManager = credentialManager,
                 onAuthSuccess = {},
                 onUnauthenticated = {},
-                scope = authScope
+                scope = authScope,
+                targetAuth = expensesAuth
             )
         }
     }
 
-    // Auth-gated live Firestore sync ViewModel: instantiated ONLY when firebaseUser != null and strictly keyed by uid
+    // Account #1 ViewModel: Auth-gated live Firestore Expenses & Family sync (keyed by expenses uid)
     var activeLiveSyncVm by remember { mutableStateOf<FamilyLiveSyncViewModel?>(null) }
     val signedInUser = firebaseUser
     if (signedInUser != null) {
-        key(signedInUser.uid) {
+        key("exp_${signedInUser.uid}") {
             val scopedLiveVm: FamilyLiveSyncViewModel = viewModel(
-                key = signedInUser.uid,
+                key = "exp_${signedInUser.uid}",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
-                        val databaseId = app.getString(R.string.firestore_database_id)
-                        val firestore = FirebaseFirestore.getInstance(databaseId)
+                        val firestore = getExpensesFirestore(app)
                         FamilyLiveSyncViewModel(
-                            repo = FamilyLiveSyncRepository(firestore),
+                            appContext = app,
+                            repo = FamilyLiveSyncRepository(firestore, getExpensesFirebaseAuth()),
                             localDb = AppDatabase.getInstance(app),
                             currentUserId = signedInUser.uid,
+                            currentUserEmail = signedInUser.email.orEmpty(),
                             initialDisplayName = signedInUser.displayName ?: "Family Member",
-                            initialMemberLabel = prefs.activeFamilyMember.takeIf { it != "All" } ?: "Self",
+                            getLocalDeviceMemberLabel = {
+                                viewModel.preferences.value.deviceExpenseMemberLabel
+                                    .takeIf { it.isNotBlank() && it != "All" }
+                                    ?: viewModel.preferences.value.activeFamilyMember.takeIf { it != "All" }
+                                    ?: "Self"
+                            },
+                            getWealthOwnerEmail = { viewModel.preferences.value.wealthOwnerEmail },
+                            getFamilyExpenseEmail = { viewModel.preferences.value.familyExpenseEmail },
+                            isAutoFetchCloudEnabled = { viewModel.preferences.value.autoFetchCloudBackup },
+                            isAutoFetchExpensesEnabled = { viewModel.preferences.value.autoFetchExpensesSync },
+                            isFamilyMemberRestricted = { viewModel.preferences.value.isFamilyMemberRestrictedMode },
+                            getLastCloudBackupMillis = { viewModel.preferences.value.lastCloudBackupMillis },
+                            onCloudBackupMetadataSynced = { updatedMs, sizeBytes, email ->
+                                viewModel.recordCloudBackupMetadata(updatedMs, sizeBytes, email)
+                            },
                             onMemberDiscovered = { member -> viewModel.addCustomFamilyMember(member) },
                             onStatusNotice = { msg -> viewModel.showMessage(msg) },
                             onWidgetRefresh = { com.example.widget.QuickExpenseWidgetProvider.refreshAll(app) }
@@ -191,6 +215,59 @@ fun DhanVaultApp(
             onDispose {}
         }
     }
+
+    // Account #2 ViewModel: Auth-gated Private Wealth, Salary & Policies Cloud Vault (keyed by wealth uid)
+    var activeWealthCloudVm by remember { mutableStateOf<WealthCloudVaultViewModel?>(null) }
+    val signedInWealthUser = wealthUser
+    if (signedInWealthUser != null) {
+        key("wealth_${signedInWealthUser.uid}") {
+            val scopedWealthVm: WealthCloudVaultViewModel = viewModel(
+                key = "wealth_${signedInWealthUser.uid}",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val wealthFirestore = getWealthFirestore(app)
+                        val wAuth = getWealthFirebaseAuth(app)
+                        WealthCloudVaultViewModel(
+                            appContext = app,
+                            repo = FamilyLiveSyncRepository(wealthFirestore, wAuth),
+                            localDb = AppDatabase.getInstance(app),
+                            wealthUserId = signedInWealthUser.uid,
+                            wealthUserEmail = signedInWealthUser.email.orEmpty(),
+                            isAutoFetchCloudEnabled = { viewModel.preferences.value.autoFetchCloudBackup },
+                            isFamilyMemberRestricted = { viewModel.preferences.value.isFamilyMemberRestrictedMode },
+                            getLastCloudBackupMillis = { viewModel.preferences.value.lastCloudBackupMillis },
+                            onCloudBackupMetadataSynced = { updatedMs, sizeBytes, email ->
+                                viewModel.recordCloudBackupMetadata(updatedMs, sizeBytes, email)
+                            },
+                            onStatusNotice = { msg -> viewModel.showMessage(msg) },
+                            onWidgetRefresh = { com.example.widget.QuickExpenseWidgetProvider.refreshAll(app) }
+                        )
+                    }
+                }
+            )
+            DisposableEffect(scopedWealthVm) {
+                activeWealthCloudVm = scopedWealthVm
+                onDispose {
+                    if (activeWealthCloudVm === scopedWealthVm) {
+                        activeWealthCloudVm = null
+                    }
+                }
+            }
+        }
+    } else {
+        DisposableEffect(Unit) {
+            activeWealthCloudVm = null
+            onDispose {}
+        }
+    }
+
+    val liveSyncUi = activeLiveSyncVm?.uiState?.collectAsStateWithLifecycle()?.value
+    val wealthCloudUi = activeWealthCloudVm?.uiState?.collectAsStateWithLifecycle()?.value
+    val isTopBarSyncBusy = liveSyncUi?.isBusy == true || wealthCloudUi?.isBusy == true
+    val isAnyCloudAccountLinked = firebaseUser != null || wealthUser != null
 
     LaunchedEffect(quickExpenseLaunchSignal) {
         if (quickExpenseLaunchSignal > 0 && prefs.quickExpenseBypassEnabled && !isUnlocked) {
@@ -432,6 +509,26 @@ fun DhanVaultApp(
                                 }
                             },
                             actions = {
+                                if (activeLiveSyncVm != null) {
+                                    IconButton(
+                                        onClick = { activeLiveSyncVm?.syncExpensesNow() },
+                                        enabled = !isTopBarSyncBusy,
+                                        modifier = Modifier.testTag("quick_expense_sync_btn")
+                                    ) {
+                                        if (liveSyncUi?.isBusy == true) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Sync,
+                                                contentDescription = "Auto-sync expenses",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                                 FilledTonalButton(
                                     onClick = { viewModel.exitQuickExpenseMode() },
                                     modifier = Modifier
@@ -620,11 +717,14 @@ fun DhanVaultApp(
                                         navigationIcon = {
                                             IconButton(
                                                 onClick = { scope.launch { leftDrawerState.open() } },
-                                                modifier = Modifier.testTag("open_left_drawer_btn")
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .testTag("open_left_drawer_btn")
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.Menu,
-                                                    contentDescription = stringResource(R.string.open_left_drawer_desc)
+                                                    contentDescription = stringResource(R.string.open_left_drawer_desc),
+                                                    modifier = Modifier.size(22.dp)
                                                 )
                                             }
                                         },
@@ -632,19 +732,20 @@ fun DhanVaultApp(
                                             Column {
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(9.dp)
+                                                            .size(7.dp)
                                                             .clip(CircleShape)
                                                             .background(MaterialTheme.colorScheme.primary)
                                                     )
                                                     Text(
                                                         text = stringResource(R.string.app_name),
-                                                        style = MaterialTheme.typography.titleLarge,
+                                                        style = MaterialTheme.typography.titleMedium,
                                                         fontWeight = FontWeight.Bold,
                                                         maxLines = 1,
+                                                        softWrap = false,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
@@ -657,63 +758,100 @@ fun DhanVaultApp(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         },
                                         actions = {
-                                            IconButton(
-                                                onClick = { showGlobalSearch = true },
-                                                modifier = Modifier.testTag("global_search_btn")
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                modifier = Modifier.padding(end = 4.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Search,
-                                                    contentDescription = "Global search"
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    settingsStartTab = 1
-                                                    currentTab = MainTab.SETTINGS
-                                                },
-                                                modifier = Modifier.testTag("top_drive_backup_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.CloudUpload,
-                                                    contentDescription = stringResource(R.string.backup_encrypted_desc),
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { viewModel.togglePrivacyMode() },
-                                                modifier = Modifier.testTag("privacy_eye_btn")
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (prefs.isPrivacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                                    contentDescription = stringResource(R.string.privacy_toggle_desc),
-                                                    tint = if (prefs.isPrivacyMasked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                            if (prefs.isDashboardAuthRequired) {
                                                 IconButton(
-                                                    onClick = { viewModel.lockNow() },
-                                                    modifier = Modifier.testTag("lock_dashboard_btn")
+                                                    onClick = { showGlobalSearch = true },
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .testTag("global_search_btn")
                                                 ) {
                                                     Icon(
-                                                        Icons.Rounded.Lock,
-                                                        contentDescription = stringResource(R.string.lock_dashboard_desc)
+                                                        imageVector = Icons.Rounded.Search,
+                                                        contentDescription = "Global search",
+                                                        modifier = Modifier.size(20.dp)
                                                     )
                                                 }
-                                            }
-                                            if (prefs.enableQuickTools) {
                                                 IconButton(
-                                                    onClick = { showQuickControls = true },
-                                                    modifier = Modifier.testTag("open_right_drawer_btn")
+                                                    onClick = {
+                                                        if (activeLiveSyncVm == null && activeWealthCloudVm == null) {
+                                                            settingsStartTab = 1
+                                                            currentTab = MainTab.SETTINGS
+                                                            viewModel.showMessage("Sign in to your Expenses or Wealth Google Account to auto-sync.")
+                                                        } else {
+                                                            activeLiveSyncVm?.syncExpensesNow()
+                                                            if (activeWealthCloudVm != null && !prefs.isFamilyMemberRestrictedMode) {
+                                                                activeWealthCloudVm?.syncWealthNow()
+                                                            }
+                                                        }
+                                                    },
+                                                    enabled = !isTopBarSyncBusy,
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .testTag("topbar_auto_sync_btn")
+                                                ) {
+                                                    if (isTopBarSyncBusy) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Sync,
+                                                            contentDescription = "Auto-sync expenses and vault",
+                                                            tint = if (isAnyCloudAccountLinked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { viewModel.togglePrivacyMode() },
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .testTag("privacy_eye_btn")
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.DashboardCustomize,
-                                                        contentDescription = stringResource(R.string.open_right_drawer_desc)
+                                                        imageVector = if (prefs.isPrivacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                                        contentDescription = stringResource(R.string.privacy_toggle_desc),
+                                                        tint = if (prefs.isPrivacyMasked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.size(20.dp)
                                                     )
+                                                }
+                                                if (prefs.enableQuickTools) {
+                                                    IconButton(
+                                                        onClick = { showQuickControls = true },
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .testTag("open_right_drawer_btn")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.DashboardCustomize,
+                                                            contentDescription = stringResource(R.string.open_right_drawer_desc),
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                } else if (prefs.isDashboardAuthRequired) {
+                                                    IconButton(
+                                                        onClick = { viewModel.lockNow() },
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .testTag("lock_dashboard_btn")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Lock,
+                                                            contentDescription = stringResource(R.string.lock_dashboard_desc),
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         },
@@ -834,6 +972,10 @@ fun DhanVaultApp(
                                                     MainTab.SETTINGS -> SettingsScreen(
                                                         viewModel = viewModel,
                                                         initialTabIndex = settingsStartTab,
+                                                        expensesUser = firebaseUser,
+                                                        wealthUser = wealthUser,
+                                                        liveSyncViewModel = activeLiveSyncVm,
+                                                        wealthCloudViewModel = activeWealthCloudVm,
                                                         biometricCapability = biometricCapability,
                                                         onConfirmWithBiometric = { reason, onConfirmed ->
                                                             if (biometricCapability.canAuthenticateWithSystem) {
@@ -849,7 +991,14 @@ fun DhanVaultApp(
                                                             }
                                                         },
                                                         onConfirmSensitiveAction = ::confirmSensitiveAction,
-                                                        onOpenBiometricSettings = { openSystemBiometricSettings() }
+                                                        onOpenBiometricSettings = { openSystemBiometricSettings() },
+                                                        onNavigateToWealth = {
+                                                            if (MainTab.WEALTH in allDrawerTabs) {
+                                                                currentTab = MainTab.WEALTH
+                                                            } else {
+                                                                viewModel.showMessage("Wealth tab is currently hidden (Expenses-Only / Family mode).")
+                                                            }
+                                                        }
                                                     )
                                                 }
                                             }
@@ -960,9 +1109,23 @@ fun DhanVaultApp(
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(12.dp)
                                     ) {
-                                        Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Google Drive Backup / Restore")
+                                        Text("Google Cloud Backup & Sync")
+                                    }
+                                    if (prefs.isDashboardAuthRequired) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                showQuickControls = false
+                                                viewModel.lockNow()
+                                            },
+                                            modifier = Modifier.fillMaxWidth().testTag("quick_controls_lock_btn"),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Lock Dashboard Now")
+                                        }
                                     }
                                     OutlinedButton(
                                         onClick = {

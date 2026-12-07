@@ -24,6 +24,9 @@ interface BankAccountDao {
     @Query("UPDATE bank_accounts SET balance = balance + :delta WHERE id = :id")
     suspend fun adjustBalance(id: Long, delta: Double)
 
+    @Query("UPDATE bank_accounts SET familyMember = :newName WHERE LOWER(familyMember) = LOWER(:oldName)")
+    suspend fun renameFamilyMember(oldName: String, newName: String)
+
     @Query("DELETE FROM bank_accounts WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -44,6 +47,12 @@ interface TransactionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(list: List<TransactionEntity>)
+
+    @Query("SELECT * FROM transactions WHERE LOWER(familyMember) = LOWER(:memberName)")
+    suspend fun getByFamilyMember(memberName: String): List<TransactionEntity>
+
+    @Query("UPDATE transactions SET familyMember = :newName WHERE LOWER(familyMember) = LOWER(:oldName)")
+    suspend fun renameFamilyMember(oldName: String, newName: String): Int
 
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -84,6 +93,9 @@ interface InvestmentDao {
     @Update
     suspend fun update(investment: InvestmentEntity)
 
+    @Query("UPDATE investments SET familyMember = :newName WHERE LOWER(familyMember) = LOWER(:oldName)")
+    suspend fun renameFamilyMember(oldName: String, newName: String)
+
     @Query("DELETE FROM investments WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -104,6 +116,9 @@ interface CryptoDao {
 
     @Update
     suspend fun update(holding: CryptoHoldingEntity)
+
+    @Query("UPDATE crypto_holdings SET familyMember = :newName WHERE LOWER(familyMember) = LOWER(:oldName)")
+    suspend fun renameFamilyMember(oldName: String, newName: String)
 
     @Query("DELETE FROM crypto_holdings WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -228,6 +243,9 @@ interface InsuranceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(policy: InsurancePolicyEntity): Long
 
+    @Query("UPDATE insurance_policies SET coveredMember = :newName WHERE LOWER(coveredMember) = LOWER(:oldName)")
+    suspend fun renameCoveredMember(oldName: String, newName: String)
+
     @Query("DELETE FROM insurance_policies WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -282,6 +300,9 @@ interface LoanDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(loan: LoanEntity): Long
 
+    @Query("UPDATE loans SET familyMember = :newName WHERE LOWER(familyMember) = LOWER(:oldName)")
+    suspend fun renameFamilyMember(oldName: String, newName: String)
+
     @Query("DELETE FROM loans WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -299,6 +320,9 @@ interface FinancialGoalDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(goal: FinancialGoalEntity): Long
+
+    @Query("UPDATE financial_goals SET familyMember = :newName WHERE LOWER(familyMember) = LOWER(:oldName)")
+    suspend fun renameFamilyMember(oldName: String, newName: String)
 
     @Query("DELETE FROM financial_goals WHERE id = :id")
     suspend fun deleteById(id: Long)

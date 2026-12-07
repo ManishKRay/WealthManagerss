@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -26,31 +24,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.cloud.onGoogleSignInClicked
 import com.example.data.cloud.signOutGoogle
-import com.example.ui.components.CleanTabStrip
 import com.example.ui.components.FullBoxThemedDialog
 import com.example.ui.theme.GainGreen
 import com.example.ui.theme.LossRed
 import com.example.ui.viewmodel.FamilyLiveSyncViewModel
 import com.google.firebase.auth.FirebaseUser
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
- * Unified Family Expense Sync Dialog (FullBoxThemedDialog):
- * - Tab 0: Automatic Instant Live Sync via Firebase Firestore + Google Sign-In (free tier)
- * - Tab 1: 100% Offline AES-256 Encrypted File Smart-Merge (WhatsApp / Drive / Quick Share)
+ * Live Family Expense Sync Dialog (FullBoxThemedDialog):
+ * Automatic instant real-time sync via Firebase Firestore + Google Sign-In.
  */
 @Composable
 fun FamilyExpenseSyncDialog(
@@ -58,6 +48,10 @@ fun FamilyExpenseSyncDialog(
     liveSyncViewModel: FamilyLiveSyncViewModel?,
     memberOptions: List<String>,
     defaultMember: String,
+    designatedFamilyEmail: String = "",
+    savedBackupPassword: String = "",
+    isFamilyMemberRestricted: Boolean = false,
+    onDesignateFamilyEmail: (String) -> Unit = {},
     onExportToUri: (uri: Uri, senderLabel: String, password: String) -> Unit,
     onPrepareAndShare: (senderLabel: String, password: String, onReady: (File, Int) -> Unit) -> Unit,
     onMergeFromUri: (uri: Uri, password: String) -> Unit,
@@ -69,46 +63,15 @@ fun FamilyExpenseSyncDialog(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = Live Cloud Sync, 1 = Offline File Sync
-    var senderMember by remember {
+    var senderMember by remember(defaultMember) {
         mutableStateOf(defaultMember.takeIf { it.isNotBlank() && it != "All" } ?: "Husband")
     }
     var authLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
     // Household create / join inputs
-    var householdNameInput by remember { mutableStateOf("Our Family") }
+    var householdNameInput by remember { mutableStateOf("Family Expenses") }
     var joinCodeInput by remember { mutableStateOf("") }
-
-    // Offline file sync inputs
-    var familyPin by remember { mutableStateOf("") }
-    var showPin by remember { mutableStateOf(false) }
-    var offlineErrorMsg by remember { mutableStateOf<String?>(null) }
-
-    val saveFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        if (uri != null) {
-            onExportToUri(uri, senderMember, familyPin.trim())
-        }
-    }
-
-    val mergeFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            onMergeFromUri(uri, familyPin.trim())
-        }
-    }
-
-    fun validatePin(): Boolean {
-        if (familyPin.trim().length < 4) {
-            offlineErrorMsg = "Enter a shared Family Sync PIN/password (minimum 4 characters, same on both phones)."
-            return false
-        }
-        offlineErrorMsg = null
-        return true
-    }
 
     val memberChoices = remember(memberOptions) {
         (listOf("Wife", "Husband", "Self") + memberOptions.filter { it != "All" }).distinct()
@@ -116,21 +79,14 @@ fun FamilyExpenseSyncDialog(
 
     FullBoxThemedDialog(
         title = "Family Expense Sync",
-        subtitle = "Instant two-phone live sync (Husband & Wife) or offline encrypted merge",
+        subtitle = "Instant two-phone real-time sync (Husband & Wife / Family)",
         onDismiss = onDismiss,
         confirmLabel = "Done",
         onConfirm = onDismiss,
         dismissLabel = "Close"
     ) {
-        CleanTabStrip(
-            tabs = listOf("Live Cloud Sync", "Offline File"),
-            selectedIndex = activeTab,
-            onSelect = { activeTab = it }
-        )
-
-        if (activeTab == 0) {
-            // --- TAB 0: AUTOMATIC INSTANT LIVE CLOUD SYNC (FIREBASE FIRESTORE + GOOGLE SIGN-IN) ---
-            if (firebaseUser == null || liveSyncViewModel == null) {
+        // --- AUTOMATIC INSTANT LIVE CLOUD SYNC (FIREBASE FIRESTORE + GOOGLE SIGN-IN) ---
+        if (firebaseUser == null || liveSyncViewModel == null) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
                     shape = RoundedCornerShape(14.dp),
@@ -155,9 +111,9 @@ fun FamilyExpenseSyncDialog(
                             )
                         }
                         Text(
-                            "• Wife and Husband each sign in with Google on their own phone.\n" +
-                                "• Create a private Household on one phone and enter the 8-letter code once on the other phone.\n" +
-                                "• Every expense added, edited, or deleted on either phone appears live on both phones in under 1 second — no tapping Share!",
+                            "• Dedicated Expenses Login (Account #1): Signing in here ONLY connects Day-to-Day Expenses — your separate Wealth, Salary & Policies Google Account stays logged in independently.\n" +
+                                "• Same-Gmail Mode: Family members can sign in with the SAME shared Expenses Gmail on different phones — expenses sync live automatically while each phone keeps its own member tag (Wife / Husband).\n" +
+                                "• Separate-Gmail Mode: Or join with an 8-letter Household Code.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -232,9 +188,11 @@ fun FamilyExpenseSyncDialog(
                 // Signed-in Live Cloud Sync Panel (strictly keyed by firebaseUser.uid)
                 val liveState by liveSyncViewModel.uiState.collectAsStateWithLifecycle()
                 val activeHousehold = liveState.activeHousehold
-                val currentPhoneTag = liveState.userProfile?.deviceMemberLabel
-                    ?.takeIf { it.isNotBlank() }
-                    ?: senderMember
+                // Keep this device's own member tag locally so two phones using the same Gmail never overwrite each other!
+                val currentPhoneTag = senderMember
+                val signedEmail = firebaseUser.email.orEmpty().trim().lowercase(Locale.US)
+                val isDesignatedFamily = designatedFamilyEmail.isNotBlank() &&
+                    designatedFamilyEmail.equals(signedEmail, ignoreCase = true)
 
                 // Account strip
                 Surface(
@@ -279,18 +237,66 @@ fun FamilyExpenseSyncDialog(
                                 )
                             }
                         }
-                        TextButton(
-                            onClick = {
-                                signOutGoogle(
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onBeforeSignOut = { liveSyncViewModel.detachListenersForSignOut() },
-                                    onSignOutComplete = { onMessage("Signed out of Live Cloud Sync.") }
-                                )
-                            },
-                            modifier = Modifier.testTag("live_sync_sign_out_btn")
+                        if (!isFamilyMemberRestricted) {
+                            TextButton(
+                                onClick = {
+                                    signOutGoogle(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onBeforeSignOut = { liveSyncViewModel.detachListenersForSignOut() },
+                                        onSignOutComplete = { onMessage("Signed out of Live Cloud Sync.") }
+                                    )
+                                },
+                                modifier = Modifier.testTag("live_sync_sign_out_btn")
+                            ) {
+                                Text("Switch / Out", color = LossRed, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+
+                // Shared Family Expenses Gmail designation (supports Same-Gmail Multi-Device Sync)
+                if (signedEmail.isNotBlank()) {
+                    Surface(
+                        color = if (isDesignatedFamily) GainGreen.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDesignatedFamily) GainGreen.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Sign Out", color = LossRed, fontWeight = FontWeight.SemiBold)
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = if (isDesignatedFamily) "Same-Gmail Family Sync Active" else "Shared Family Expenses Gmail",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDesignatedFamily) GainGreen else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (isDesignatedFamily) {
+                                        "Sign in with $signedEmail on other family phones to auto-sync expenses. Keep Wealth on a separate Gmail."
+                                    } else {
+                                        "Mark $signedEmail as your shared family expenses account (separate from Wealth)."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!isDesignatedFamily && !isFamilyMemberRestricted) {
+                                FilledTonalButton(
+                                    onClick = { onDesignateFamilyEmail(signedEmail) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("Use for Family", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
@@ -327,8 +333,8 @@ fun FamilyExpenseSyncDialog(
                     }
                 }
 
-                // Phone member tag selector
-                Text("Tag expenses from this phone as:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                // Phone member tag selector (stored locally per phone so same-Gmail devices keep separate Wife/Husband tags!)
+                Text("Tag expenses from THIS phone as:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(memberChoices) { m ->
                         val isSelected = currentPhoneTag.equals(m, ignoreCase = true)
@@ -337,7 +343,6 @@ fun FamilyExpenseSyncDialog(
                             onClick = {
                                 senderMember = m
                                 onSelectLocalPhoneMember(m)
-                                liveSyncViewModel.updateMyMemberLabel(m)
                             },
                             label = { Text(m, style = MaterialTheme.typography.labelMedium) }
                         )
@@ -582,134 +587,18 @@ fun FamilyExpenseSyncDialog(
                             Spacer(Modifier.width(6.dp))
                             Text("Sync Local History", maxLines = 1, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(
-                            onClick = { liveSyncViewModel.leaveCurrentHousehold() },
-                            enabled = !liveState.isBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp).testTag("live_sync_leave_btn")
-                        ) {
-                            Text("Disconnect", color = LossRed, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        } else {
-            // --- TAB 1: OFFLINE AES-256 ENCRYPTED SMART-MERGE FILE SYNC ---
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        "Offline AES-256 File Smart-Merge (Zero Cloud)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        "Share an encrypted expense file over WhatsApp, Quick Share, or Google Drive using a shared PIN. Smart Merge adds only new entries without overwriting.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            }
-
-            Text("Who is using this phone?", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(memberChoices) { m ->
-                    FilterChip(
-                        selected = senderMember.equals(m, ignoreCase = true),
-                        onClick = { senderMember = m },
-                        label = { Text(m, style = MaterialTheme.typography.labelMedium) }
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = familyPin,
-                onValueChange = { familyPin = it; offlineErrorMsg = null },
-                label = { Text("Shared Family Sync PIN / Password *") },
-                placeholder = { Text("Same 4+ char PIN on both phones") },
-                singleLine = true,
-                visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    IconButton(onClick = { showPin = !showPin }) {
-                        Icon(
-                            if (showPin) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "Toggle PIN visibility"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().testTag("family_sync_pin_input")
-            )
-
-            if (offlineErrorMsg != null) {
-                Text(offlineErrorMsg!!, style = MaterialTheme.typography.labelMedium, color = LossRed)
-            }
-
-            Button(
-                onClick = {
-                    if (!validatePin()) return@Button
-                    onPrepareAndShare(senderMember, familyPin.trim()) { file, count ->
-                        runCatching {
-                            val contentUri = FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                file
-                            )
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/octet-stream"
-                                putExtra(Intent.EXTRA_STREAM, contentUri)
-                                putExtra(Intent.EXTRA_SUBJECT, "Family Expense Sync ($senderMember • $count entries)")
-                                putExtra(Intent.EXTRA_TEXT, "Encrypted Family Expense Sync file from $senderMember ($count entries). Open Wealth Manager → Expenses → Family Sync → Offline File → Import & Merge.")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (!isFamilyMemberRestricted) {
+                            OutlinedButton(
+                                onClick = { liveSyncViewModel.leaveCurrentHousehold() },
+                                enabled = !liveState.isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("live_sync_leave_btn")
+                            ) {
+                                Text("Disconnect", color = LossRed, fontWeight = FontWeight.SemiBold)
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share Encrypted Sync Pack"))
-                        }.onFailure {
-                            onMessage("Share sheet unavailable. Use Save to Folder instead.")
                         }
                     }
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("family_sync_share_btn")
-            ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Share via WhatsApp / Quick Share", fontWeight = FontWeight.Bold)
+                }
             }
-
-            OutlinedButton(
-                onClick = {
-                    if (!validatePin()) return@OutlinedButton
-                    val safeSender = senderMember.replace(Regex("[^A-Za-z0-9]"), "").ifBlank { "Family" }
-                    val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
-                    runCatching { saveFileLauncher.launch("FamilySync_${safeSender}_$stamp.dvexp") }
-                        .onFailure { onMessage("File picker unavailable.") }
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("family_sync_save_btn")
-            ) {
-                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Save to Shared Google Drive / Folder", fontWeight = FontWeight.SemiBold)
-            }
-
-            FilledTonalButton(
-                onClick = {
-                    if (!validatePin()) return@FilledTonalButton
-                    runCatching { mergeFileLauncher.launch(arrayOf("*/*")) }
-                        .onFailure { onMessage("File picker unavailable.") }
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("family_sync_merge_btn")
-            ) {
-                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Import & Merge Spouse Sync File", fontWeight = FontWeight.Bold)
-            }
-        }
     }
 }

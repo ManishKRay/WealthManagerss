@@ -173,6 +173,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WealthCloudBackup": {
+      "title": "WealthCloudBackup",
+      "description": "End-to-end AES-256-GCM encrypted GZIP-compressed Wealth Manager vault snapshot stored strictly under the owner's private Gmail UID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the private Wealth Owner matching parent userId."
+        },
+        "backupVersion": {
+          "type": "integer",
+          "description": "Encrypted backup format version (1)."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Encrypted snapshot size in bytes."
+        },
+        "recordCount": {
+          "type": "integer",
+          "description": "Total Room records encoded inside the encrypted snapshot."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "description": "Short label of the device that wrote the latest backup."
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "description": "Base64-encoded GZIP + AES-256-GCM encrypted vault payload (bounded <= 920000 chars)."
+        },
+        "updatedAtMillis": {
+          "type": "integer",
+          "description": "Client epoch millis used for auto-fetching newer edits across installs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "backupVersion",
+        "sizeBytes",
+        "recordCount",
+        "deviceLabel",
+        "encryptedPayload",
+        "updatedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -180,9 +236,13 @@
       "schema": { "$ref": "#/entities/UserSyncProfile" },
       "description": "Private per-user sync profile scoped strictly to request.auth.uid."
     },
+    "/users/{userId}/wealth_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/WealthCloudBackup" },
+      "description": "Private Gmail-linked AES-256 encrypted Wealth Manager backup isolated strictly to request.auth.uid."
+    },
     "/households/{householdId}": {
       "schema": { "$ref": "#/entities/FamilyHousehold" },
-      "description": "Shared family household linking Wife, Husband, and family members by invite code."
+      "description": "Shared family household linking Wife, Husband, and family members via same Gmail or invite code."
     },
     "/households/{householdId}/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/SharedHouseholdExpense" },

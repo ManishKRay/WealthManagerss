@@ -1512,11 +1512,16 @@ object FinanceCalculators {
      * Parses customizable family member list (default includes Self, Husband, Wife, Father, Mother).
      */
     fun parseFamilyMembers(csv: String, includeAll: Boolean = false): List<String> {
-        val base = csv.split("|")
+        val parsed = csv.split("|")
             .map { it.trim() }
             .filter { it.isNotBlank() && !it.equals("All", ignoreCase = true) }
             .distinctBy { it.lowercase() }
-        val defaults = if (base.isEmpty()) listOf("Self", "Husband", "Wife", "Father", "Mother") else base
-        return if (includeAll) listOf("All") + defaults else defaults
+            .toMutableList()
+        if (parsed.isEmpty()) {
+            parsed.addAll(listOf("Self", "Husband", "Wife", "Father", "Mother"))
+        } else if (parsed.none { it.equals("Self", ignoreCase = true) }) {
+            parsed.add(0, "Self")
+        }
+        return if (includeAll) listOf("All") + parsed else parsed
     }
 }

@@ -617,6 +617,10 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
     fun clearSuggestionHistory() = viewModelScope.launch {
+        if (preferences.value.isFamilyMemberRestrictedMode) {
+            showMessage("Blocked in Family Member mode — reset/clear actions require Wealth Owner.")
+            return@launch
+        }
         prefsRepo.clearSuggestionHistory()
         showMessage("Auto-suggestion history cleared.")
     }
@@ -1620,31 +1624,59 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun createLocalEncryptedSnapshot(password: String) = viewModelScope.launch {
+        val resolvedPwd = resolveBackupPassword(password)
+        if (resolvedPwd.length < 4) {
+            showMessage("Enter or save an encryption password (4+ chars) first.")
+            return@launch
+        }
+        if (preferences.value.rememberBackupPassword) {
+            com.example.data.security.FreeCloudSyncManager.storeAutoBackupPasswordSecurely(getApplication(), resolvedPwd)
+        }
         runCatching {
-            VaultCryptoManager.saveLocalEncryptedSnapshot(getApplication(), db, password)
+            VaultCryptoManager.saveLocalEncryptedSnapshot(getApplication(), db, resolvedPwd)
         }.onSuccess { info ->
             prefsRepo.recordBackupMetadata(info.sizeBytes, "Local Encrypted Snapshot")
             refreshLocalSnapshots()
-            showMessage("AES-256 encrypted snapshot saved (${info.sizeBytes / 1024} KB).")
+            showMessage("AES-256 encrypted snapshot saved (${(info.sizeBytes / 1024).coerceAtLeast(1)} KB).")
         }.onFailure {
             showMessage("Encryption failed: ${it.message}")
         }
     }
 
     fun exportEncryptedBackupToUri(uri: Uri, password: String) = viewModelScope.launch {
+        val resolvedPwd = resolveBackupPassword(password)
+        if (resolvedPwd.length < 4) {
+            showMessage("Enter or save an encryption password (4+ chars) first.")
+            return@launch
+        }
+        if (preferences.value.rememberBackupPassword) {
+            com.example.data.security.FreeCloudSyncManager.storeAutoBackupPasswordSecurely(getApplication(), resolvedPwd)
+        }
         runCatching {
-            VaultCryptoManager.exportEncryptedToUri(getApplication(), db, uri, password)
+            VaultCryptoManager.exportEncryptedToUri(getApplication(), db, uri, resolvedPwd)
         }.onSuccess { bytes ->
             prefsRepo.recordBackupMetadata(bytes, "Google Drive / External Vault")
-            showMessage("AES-256 encrypted backup exported (${bytes / 1024} KB).")
+            showMessage("AES-256 encrypted backup exported (${(bytes / 1024).coerceAtLeast(1)} KB).")
         }.onFailure {
             showMessage("Backup export failed: ${it.message}")
         }
     }
 
     fun restoreEncryptedFromUri(uri: Uri, password: String) = viewModelScope.launch {
+        if (preferences.value.isFamilyMemberRestrictedMode) {
+            showMessage("Restore/overwrite is blocked in Family Member mode. Only the Wealth Owner can restore.")
+            return@launch
+        }
+        val resolvedPwd = resolveBackupPassword(password)
+        if (resolvedPwd.length < 4) {
+            showMessage("Enter or save your backup password/PIN first to decrypt.")
+            return@launch
+        }
+        if (preferences.value.rememberBackupPassword) {
+            com.example.data.security.FreeCloudSyncManager.storeAutoBackupPasswordSecurely(getApplication(), resolvedPwd)
+        }
         runCatching {
-            VaultCryptoManager.restoreFromUri(getApplication(), db, uri, password)
+            VaultCryptoManager.restoreFromUri(getApplication(), db, uri, resolvedPwd)
         }.onSuccess { count ->
             showMessage("Decrypted & restored $count records successfully.")
         }.onFailure {
@@ -1653,9 +1685,18 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun restoreFromLocalSnapshot(filePath: String, password: String) = viewModelScope.launch {
+        if (preferences.value.isFamilyMemberRestrictedMode) {
+            showMessage("Restore/overwrite is blocked in Family Member mode. Only the Wealth Owner can restore.")
+            return@launch
+        }
+        val resolvedPwd = resolveBackupPassword(password)
+        if (resolvedPwd.length < 4) {
+            showMessage("Enter or save your backup password/PIN first to decrypt.")
+            return@launch
+        }
         runCatching {
             val bytes = withContext(Dispatchers.IO) { File(filePath).readBytes() }
-            VaultCryptoManager.restoreFromEncryptedBytes(getApplication(), db, bytes, password)
+            VaultCryptoManager.restoreFromEncryptedBytes(getApplication(), db, bytes, resolvedPwd)
         }.onSuccess { count ->
             showMessage("Snapshot decrypted & restored ($count records).")
         }.onFailure {
@@ -1664,6 +1705,10 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteLocalSnapshot(filePath: String) {
+        if (preferences.value.isFamilyMemberRestrictedMode) {
+            showMessage("Deleting backup snapshots is blocked in Family Member mode.")
+            return
+        }
         File(filePath).delete()
         refreshLocalSnapshots()
         showMessage("Snapshot deleted.")
@@ -1995,6 +2040,10 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pullFreeCloudSyncNow(passwordOverride: String = "") = viewModelScope.launch {
+        if (preferences.value.isFamilyMemberRestrictedMode) {
+            showMessage("Pull/overwrite sync is blocked in Family Member mode. Only the Wealth Owner can overwrite local data.")
+            return@launch
+        }
         val uriStr = preferences.value.linkedSyncUri
         if (uriStr.isBlank()) {
             showMessage("Link a Google Drive / OneDrive / folder sync file first.")
@@ -2018,6 +2067,10 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun unlinkFreeCloudSyncFile() = viewModelScope.launch {
+        if (preferences.value.isFamilyMemberRestrictedMode) {
+            showMessage("Unlinking sync is blocked in Family Member mode.")
+            return@launch
+        }
         prefsRepo.saveLinkedSyncFile("", "")
         showMessage("Unlinked cloud sync file.")
     }
@@ -2054,11 +2107,120 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun addCustomFamilyMember(memberName: String) = viewModelScope.launch {
-        val cleaned = memberName.trim()
+        val cleaned = FinanceCalculators.capitalizeAfterSpaces(memberName).trim().replace("|", "")
         if (cleaned.isBlank()) return@launch
+        if (cleaned.equals("All", ignoreCase = true)) {
+            showMessage("\"All\" is reserved for showing all members.")
+            return@launch
+        }
         prefsRepo.addCustomFamilyMember(cleaned)
         prefsRepo.setActiveFamilyMember(cleaned)
         showMessage("Added & switched to $cleaned.")
+    }
+
+    fun renameCustomFamilyMember(oldName: String, newName: String) = viewModelScope.launch {
+        val cleanedOld = oldName.trim()
+        val cleanedNew = FinanceCalculators.capitalizeAfterSpaces(newName).trim().replace("|", "")
+        if (cleanedOld.isBlank() || cleanedNew.isBlank()) {
+            showMessage("Enter a valid member name.")
+            return@launch
+        }
+        if (cleanedOld.equals("Self", ignoreCase = true)) {
+            showMessage("\"Self\" is the primary account member and stays as Self.")
+            return@launch
+        }
+        if (cleanedNew.equals("All", ignoreCase = true) || cleanedNew.equals("Self", ignoreCase = true)) {
+            showMessage("Choose a name other than \"Self\" or \"All\".")
+            return@launch
+        }
+        if (cleanedOld == cleanedNew) {
+            showMessage("Member name is unchanged.")
+            return@launch
+        }
+
+        val ok = prefsRepo.renameCustomFamilyMember(cleanedOld, cleanedNew)
+        if (!ok) {
+            showMessage("A family member named \"$cleanedNew\" already exists.")
+            return@launch
+        }
+
+        val updatedTxs = withContext(Dispatchers.IO) {
+            val matchingTxs = db.transactionDao().getByFamilyMember(cleanedOld)
+            db.transactionDao().renameFamilyMember(cleanedOld, cleanedNew)
+            db.bankAccountDao().renameFamilyMember(cleanedOld, cleanedNew)
+            db.investmentDao().renameFamilyMember(cleanedOld, cleanedNew)
+            db.cryptoDao().renameFamilyMember(cleanedOld, cleanedNew)
+            db.loanDao().renameFamilyMember(cleanedOld, cleanedNew)
+            db.financialGoalDao().renameFamilyMember(cleanedOld, cleanedNew)
+            db.insuranceDao().renameCoveredMember(cleanedOld, cleanedNew)
+
+            // Migrate member spend limit if present
+            val limits = db.memberSpendLimitDao().getAllOnce()
+            val oldLimit = limits.firstOrNull { it.memberName.equals(cleanedOld, ignoreCase = true) }
+            if (oldLimit != null) {
+                val hasNewLimit = limits.any { it.memberName.equals(cleanedNew, ignoreCase = true) }
+                db.memberSpendLimitDao().deleteByMember(oldLimit.memberName)
+                if (!hasNewLimit) {
+                    db.memberSpendLimitDao().upsert(oldLimit.copy(memberName = cleanedNew))
+                }
+            }
+
+            // Rename matching salary profile & entries if present without collision
+            val salaryMembers = db.salaryMemberDao().getAllOnce()
+            val matchingSal = salaryMembers.firstOrNull { it.name.equals(cleanedOld, ignoreCase = true) && !it.isDefaultSelf }
+            val salCollision = salaryMembers.any { it.name.equals(cleanedNew, ignoreCase = true) && it.id != matchingSal?.id }
+            if (matchingSal != null && !salCollision) {
+                db.salaryMemberDao().upsert(matchingSal.copy(name = cleanedNew))
+                db.salaryDao().renameMember(matchingSal.name, cleanedNew)
+                db.daArrearDao().renameMember(matchingSal.name, cleanedNew)
+                db.extraIncomeDao().renameMember(matchingSal.name, cleanedNew)
+            }
+
+            matchingTxs.map { it.copy(familyMember = cleanedNew) }
+        }
+
+        // Propagate renamed member tag to Firestore live expense sync if linked
+        updatedTxs.forEach { tx -> onLiveSyncTransactionSaved?.invoke(tx) }
+        com.example.widget.QuickExpenseWidgetProvider.refreshAll(getApplication())
+        showMessage("Renamed \"$cleanedOld\" to \"$cleanedNew\" (${updatedTxs.size} expense(s) updated).")
+    }
+
+    fun deleteCustomFamilyMember(memberName: String) = viewModelScope.launch {
+        val cleaned = memberName.trim()
+        if (cleaned.isBlank() || cleaned.equals("Self", ignoreCase = true) || cleaned.equals("All", ignoreCase = true)) {
+            showMessage("\"Self\" is the primary member and cannot be deleted.")
+            return@launch
+        }
+
+        val removed = prefsRepo.deleteCustomFamilyMember(cleaned)
+        if (!removed) {
+            showMessage("Member \"$cleaned\" was not found.")
+            return@launch
+        }
+
+        val movedTxs = withContext(Dispatchers.IO) {
+            val matchingTxs = db.transactionDao().getByFamilyMember(cleaned)
+            db.transactionDao().renameFamilyMember(cleaned, "Self")
+            db.bankAccountDao().renameFamilyMember(cleaned, "Self")
+            db.investmentDao().renameFamilyMember(cleaned, "Self")
+            db.cryptoDao().renameFamilyMember(cleaned, "Self")
+            db.loanDao().renameFamilyMember(cleaned, "Self")
+            db.financialGoalDao().renameFamilyMember(cleaned, "Self")
+            db.insuranceDao().renameCoveredMember(cleaned, "Self")
+
+            // Remove old spend limit for deleted member
+            val limits = db.memberSpendLimitDao().getAllOnce()
+            limits.filter { it.memberName.equals(cleaned, ignoreCase = true) }.forEach {
+                db.memberSpendLimitDao().deleteByMember(it.memberName)
+            }
+
+            matchingTxs.map { it.copy(familyMember = "Self") }
+        }
+
+        // Propagate reassigned expenses ("Self") to Firestore live expense sync if linked
+        movedTxs.forEach { tx -> onLiveSyncTransactionSaved?.invoke(tx) }
+        com.example.widget.QuickExpenseWidgetProvider.refreshAll(getApplication())
+        showMessage("Deleted \"$cleaned\". All ${movedTxs.size} expense(s) moved under Self.")
     }
 
     // --- Custom Expense Categories Manager ---
@@ -2411,6 +2573,260 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }.onFailure { err ->
             showMessage("Merge failed: ${err.message ?: "Wrong family PIN or invalid sync file."}")
+        }
+    }
+
+    // --- Saved AES-256 Backup Password (Hardware-Backed AndroidKeyStore — No Retyping!) ---
+    fun getSavedBackupPassword(): String {
+        return com.example.data.security.FreeCloudSyncManager.readAutoBackupPasswordSecurely(getApplication()).orEmpty()
+    }
+
+    fun hasSavedBackupPassword(): Boolean {
+        return com.example.data.security.FreeCloudSyncManager.hasStoredAutoBackupPassword(getApplication())
+    }
+
+    private fun resolveBackupPassword(input: String): String {
+        return input.trim().takeIf { it.length >= 4 }
+            ?: getSavedBackupPassword()
+    }
+
+    fun saveBackupPasswordSecurely(password: String) = viewModelScope.launch {
+        val clean = password.trim()
+        if (clean.length < 4) {
+            showMessage("Backup password must be at least 4 characters.")
+            return@launch
+        }
+        val ok = com.example.data.security.FreeCloudSyncManager.storeAutoBackupPasswordSecurely(getApplication(), clean)
+        if (ok) {
+            prefsRepo.setRememberBackupPassword(true)
+            showMessage("AES-256 backup password saved securely in Android Keystore — no need to retype.")
+        } else {
+            showMessage("Could not save password to Keystore on this device.")
+        }
+    }
+
+    fun forgetSavedBackupPassword() = viewModelScope.launch {
+        com.example.data.security.FreeCloudSyncManager.clearAutoBackupPassword(getApplication())
+        showMessage("Saved backup password cleared from this device.")
+    }
+
+    fun setRememberBackupPassword(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setRememberBackupPassword(enabled)
+        if (!enabled) {
+            com.example.data.security.FreeCloudSyncManager.clearAutoBackupPassword(getApplication())
+            showMessage("Password memory turned off and cleared.")
+        } else {
+            showMessage("Backup password will be remembered securely on this device.")
+        }
+    }
+
+    // --- Data Management: Carry Forward, Fiscal Year, Gmail Separation & Family Reset Guard ---
+    fun setCarryForwardBalanceEnabled(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setCarryForwardBalanceEnabled(enabled)
+        showMessage(
+            if (enabled) "Carry forward enabled: previous balance flows into next day & month opening balance."
+            else "Carry forward turned off: each day & month starts from 0."
+        )
+    }
+
+    fun setUseFiscalYearByDefault(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setUseFiscalYearByDefault(enabled)
+        showMessage(
+            if (enabled) "Fiscal year enabled by default for yearly calculations."
+            else "Calendar year (Jan–Dec) set as default for yearly calculations."
+        )
+    }
+
+    fun recalculateCarryForward() = viewModelScope.launch {
+        val allTxs = withContext(Dispatchers.IO) { db.transactionDao().getAllOnce() }
+        val prefs = preferences.value
+        val scoped = allTxs.filter { matchesFilters(it.profileTag, it.familyMember, prefs) }
+        val todayStart = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val monthStart = Calendar.getInstance().apply {
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val cfToday = scoped.filter { it.dateMillis < todayStart }.sumOf {
+            when (it.type) {
+                "INCOME" -> it.amount
+                "EXPENSE" -> -it.amount
+                else -> 0.0
+            }
+        }
+        val cfMonth = scoped.filter { it.dateMillis < monthStart }.sumOf {
+            when (it.type) {
+                "INCOME" -> it.amount
+                "EXPENSE" -> -it.amount
+                else -> 0.0
+            }
+        }
+        refreshExpenseWidget()
+        val masked = prefs.isPrivacyMasked
+        showMessage(
+            "Carryforward recalculated (${scoped.size} entries) • Month C/F: ${FinanceCalculators.formatInr(cfMonth, masked, true)} • Today C/F: ${FinanceCalculators.formatInr(cfToday, masked, true)}"
+        )
+    }
+
+    fun setAutoFetchCloudBackup(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoFetchCloudBackup(enabled)
+        showMessage(
+            if (enabled) "Auto-fetch enabled: latest Wealth, Salary & Policy edits will sync automatically."
+            else "Wealth auto-fetch paused."
+        )
+    }
+
+    fun setAutoFetchExpensesSync(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoFetchExpensesSync(enabled)
+        showMessage(
+            if (enabled) "Expenses auto-fetch & live sync enabled."
+            else "Expenses auto-fetch paused (tap the top Sync icon anytime to sync manually)."
+        )
+    }
+
+    fun setFamilyMemberRestrictedMode(enabled: Boolean, alsoExpensesOnly: Boolean = false) = viewModelScope.launch {
+        prefsRepo.setFamilyMemberRestrictedMode(enabled)
+        if (enabled && alsoExpensesOnly) {
+            prefsRepo.setExpensesOnlyMode(true)
+        }
+        showMessage(
+            if (enabled) "Family Member Protection ON: Expenses can be edited & synced, while Reset/Wipe & Wealth backups are locked."
+            else "Wealth Owner full access restored."
+        )
+    }
+
+    fun setDeviceExpenseMemberLabel(label: String) = viewModelScope.launch {
+        val cleaned = label.trim().ifBlank { "Self" }
+        prefsRepo.setDeviceExpenseMemberLabel(cleaned)
+        addCustomFamilyMember(cleaned)
+    }
+
+    fun setFamilyExpenseEmail(email: String) = viewModelScope.launch {
+        prefsRepo.setFamilyExpenseEmail(email)
+        if (email.isNotBlank()) {
+            showMessage("Linked $email as Shared Family Expenses Gmail (same Gmail works across family phones).")
+        } else {
+            showMessage("Cleared Shared Family Expenses Gmail link.")
+        }
+    }
+
+    fun setWealthOwnerEmail(email: String) = viewModelScope.launch {
+        val clean = email.trim().lowercase(Locale.US)
+        val fam = preferences.value.familyExpenseEmail.trim().lowercase(Locale.US)
+        if (clean.isNotBlank() && fam.isNotBlank() && clean == fam) {
+            showMessage("Wealth Manager must use a separate Gmail from your Shared Family Expenses Gmail ($fam).")
+            return@launch
+        }
+        prefsRepo.setWealthOwnerEmail(clean)
+        if (clean.isNotBlank()) {
+            showMessage("Linked $clean as Private Wealth Backup Gmail (kept separate from family expenses).")
+        } else {
+            showMessage("Cleared Private Wealth Gmail link.")
+        }
+    }
+
+    fun recordCloudBackupMetadata(updatedAtMillis: Long, sizeBytes: Long, email: String) = viewModelScope.launch {
+        prefsRepo.recordCloudBackupMetadata(updatedAtMillis, sizeBytes, email)
+        prefsRepo.recordBackupMetadata(sizeBytes, "Cloud ($email)")
+    }
+
+    fun exportFullExcelSheetToUri(uri: Uri) = viewModelScope.launch {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val txs = db.transactionDao().getAllOnce().sortedByDescending { it.dateMillis }
+                val accounts = db.bankAccountDao().getAllOnce()
+                val invs = db.investmentDao().getAllOnce()
+                val loans = db.loanDao().getAllOnce()
+                val dateFmt = SimpleDateFormat("dd-MM-yyyy", Locale.US)
+                fun esc(v: String): String = "\"${v.replace("\"", "\"\"")}\""
+
+                val sb = StringBuilder()
+                // UTF-8 BOM so Microsoft Excel & Google Sheets open Indian Rupee symbols & Unicode cleanly
+                sb.append('\uFEFF')
+                sb.appendLine("Wealth Manager - Complete Excel Export")
+                sb.appendLine("Exported On,${esc(SimpleDateFormat("dd MMM yyyy hh:mm a", Locale.US).format(Date()))}")
+                sb.appendLine()
+                sb.appendLine("=== TRANSACTIONS (INCOME & EXPENSES) ===")
+                sb.appendLine("Date,Type,Category,Description,Amount,Member,Profile,Tags,Reimbursement")
+                txs.forEach { t ->
+                    sb.appendLine(
+                        listOf(
+                            esc(dateFmt.format(Date(t.dateMillis))),
+                            esc(t.type),
+                            esc(t.category),
+                            esc(t.merchantOrNote),
+                            "%.2f".format(Locale.US, t.amount),
+                            esc(t.familyMember),
+                            esc(t.profileTag),
+                            esc(t.tags),
+                            esc(t.reimbursementStatus)
+                        ).joinToString(",")
+                    )
+                }
+                if (!preferences.value.isFamilyMemberRestrictedMode) {
+                    sb.appendLine()
+                    sb.appendLine("=== BANK ACCOUNTS & WALLETS ===")
+                    sb.appendLine("Bank,Label,Type,Balance,Member,Profile")
+                    accounts.forEach { a ->
+                        sb.appendLine(
+                            listOf(
+                                esc(a.bankName),
+                                esc(a.accountLabel),
+                                esc(a.accountType),
+                                "%.2f".format(Locale.US, a.balance),
+                                esc(a.familyMember),
+                                esc(a.profileTag)
+                            ).joinToString(",")
+                        )
+                    }
+                    sb.appendLine()
+                    sb.appendLine("=== INVESTMENTS ===")
+                    sb.appendLine("Name,Class,Invested,Current Value,Member,Profile")
+                    invs.forEach { i ->
+                        sb.appendLine(
+                            listOf(
+                                esc(i.name),
+                                esc(i.assetClass),
+                                "%.2f".format(Locale.US, i.investedAmount),
+                                "%.2f".format(Locale.US, i.currentValue),
+                                esc(i.familyMember),
+                                esc(i.profileTag)
+                            ).joinToString(",")
+                        )
+                    }
+                    sb.appendLine()
+                    sb.appendLine("=== LOANS ===")
+                    sb.appendLine("Lender,Name,Principal,Remaining,EMI,Member")
+                    loans.forEach { l ->
+                        sb.appendLine(
+                            listOf(
+                                esc(l.lenderName),
+                                esc(l.loanTitle.ifBlank { l.loanType }),
+                                "%.2f".format(Locale.US, l.originalPrincipal),
+                                "%.2f".format(Locale.US, l.outstandingPrincipal),
+                                "%.2f".format(Locale.US, l.emiAmount),
+                                esc(l.familyMember)
+                            ).joinToString(",")
+                        )
+                    }
+                }
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(sb.toString().toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open Excel export destination.")
+                txs.size
+            }
+        }.onSuccess { count ->
+            showMessage("Saved Excel sheet successfully ($count transactions exported).")
+        }.onFailure { err ->
+            showMessage("Excel export failed: ${err.message}")
         }
     }
 }

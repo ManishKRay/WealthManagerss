@@ -8,7 +8,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -106,7 +110,7 @@ object VaultCryptoManager {
             "Invalid or corrupted encrypted vault file."
         }
         val header = String(encrypted, 0, headerBytes.size, Charsets.US_ASCII)
-        require(header == MAGIC_HEADER) { "File is not a valid DhanVault AES-256 backup." }
+        require(header == MAGIC_HEADER) { "File is not a valid Wealth Manager AES-256 backup." }
 
         val offsetSalt = headerBytes.size
         val offsetIv = offsetSalt + SALT_LEN
@@ -138,7 +142,7 @@ object VaultCryptoManager {
     fun listLocalSnapshots(context: Context): List<LocalSnapshotInfo> {
         val dir = getSnapshotsDir(context)
         return dir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".dhanvault") }
+            ?.filter { it.isFile && (it.name.endsWith(".wealthmanager") || it.name.endsWith(".dhanvault")) }
             ?.sortedByDescending { it.lastModified() }
             ?.map {
                 LocalSnapshotInfo(
@@ -698,11 +702,13 @@ object VaultCryptoManager {
         val encrypted = createEncryptedPayload(context, db, password)
         val dir = getSnapshotsDir(context)
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(dir, "WealthManager_$stamp.dhanvault")
+        val outFile = File(dir, "WealthManager_$stamp.wealthmanager")
         outFile.writeBytes(encrypted)
 
         // Retain only the newest 5 local rollback snapshots
-        val all = dir.listFiles()?.filter { it.name.endsWith(".dhanvault") }?.sortedByDescending { it.lastModified() } ?: emptyList()
+        val all = dir.listFiles()
+            ?.filter { it.name.endsWith(".wealthmanager") || it.name.endsWith(".dhanvault") }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
         if (all.size > MAX_LOCAL_SNAPSHOTS) {
             all.drop(MAX_LOCAL_SNAPSHOTS).forEach { it.delete() }
         }
@@ -1387,4 +1393,71 @@ object VaultCryptoManager {
                 ?: throw IllegalStateException("Could not read selected backup file.")
             restoreFromEncryptedBytes(context, db, bytes, password)
         }
+
+    data class CompactCloudBackupPayload(
+        val encryptedBase64: String,
+        val sizeBytes: Long,
+        val recordCount: Int
+    )
+
+    private fun gzipBytes(input: ByteArray): ByteArray {
+        val bos = ByteArrayOutputStream()
+        GZIPOutputStream(bos).use { it.write(input) }
+        return bos.toByteArray()
+    }
+
+    private fun gunzipIfNeeded(input: ByteArray): ByteArray {
+        if (input.size >= 2 && input[0] == 0x1F.toByte() && input[1] == 0x8B.toByte()) {
+            return GZIPInputStream(ByteArrayInputStream(input)).use { it.readBytes() }
+        }
+        return input
+    }
+
+    /**
+     * Builds a GZIP-compressed AES-256-GCM encrypted Base64 snapshot of all Room tables
+     * (excluding binary image attachments so the encrypted payload stays compact under Firestore's 1 MB limit).
+     */
+    suspend fun createCompactCloudBackupBase64(
+        context: Context,
+        db: AppDatabase,
+        password: String
+    ): CompactCloudBackupPayload = withContext(Dispatchers.IO) {
+        val fullEncrypted = createEncryptedPayload(context, db, password)
+        val rawJsonBytes = decryptAes256Gcm(fullEncrypted, password)
+        val root = JSONObject(String(rawJsonBytes, Charsets.UTF_8))
+        // Strip binary attachments from cloud JSON so backup stays lightweight (~10–120 KB)
+        root.remove("attachments")
+        var totalRecords = 0
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val arr = root.optJSONArray(k)
+            if (arr != null) totalRecords += arr.length()
+        }
+        val compressed = gzipBytes(root.toString().toByteArray(Charsets.UTF_8))
+        val reEncrypted = encryptAes256Gcm(compressed, password)
+        val b64 = Base64.encodeToString(reEncrypted, Base64.NO_WRAP)
+        CompactCloudBackupPayload(
+            encryptedBase64 = b64,
+            sizeBytes = reEncrypted.size.toLong(),
+            recordCount = totalRecords
+        )
+    }
+
+    /**
+     * Decrypts a compact cloud Base64 snapshot (supports both GZIP-compressed and raw JSON payloads)
+     * and restores all records into Room.
+     */
+    suspend fun restoreFromCompactCloudBackupBase64(
+        context: Context,
+        db: AppDatabase,
+        encryptedBase64: String,
+        password: String
+    ): Int = withContext(Dispatchers.IO) {
+        val encBytes = Base64.decode(encryptedBase64, Base64.NO_WRAP)
+        val decrypted = decryptAes256Gcm(encBytes, password)
+        val plainJsonBytes = gunzipIfNeeded(decrypted)
+        val reWrapped = encryptAes256Gcm(plainJsonBytes, password)
+        restoreFromEncryptedBytes(context, db, reWrapped, password)
+    }
 }

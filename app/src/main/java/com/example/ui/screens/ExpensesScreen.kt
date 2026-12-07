@@ -105,8 +105,12 @@ fun ExpensesScreen(
     val entryMemberOptions = remember(prefs.customFamilyMembersCsv) {
         FinanceCalculators.parseFamilyMembers(prefs.customFamilyMembersCsv, includeAll = false)
     }
-    var quickMember by remember(prefs.activeFamilyMember) {
-        mutableStateOf(prefs.activeFamilyMember.takeIf { it != "All" } ?: "Self")
+    var quickMember by remember(prefs.activeFamilyMember, prefs.deviceExpenseMemberLabel) {
+        mutableStateOf(
+            prefs.activeFamilyMember.takeIf { it != "All" }
+                ?: prefs.deviceExpenseMemberLabel.takeIf { it.isNotBlank() && it != "All" }
+                ?: "Self"
+        )
     }
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var showManageCategoriesDialog by remember { mutableStateOf(false) }
@@ -565,8 +569,8 @@ fun ExpensesScreen(
                             item {
                                 AssistChip(
                                     onClick = { showAddMemberDialog = true },
-                                    leadingIcon = { Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                                    label = { Text("+ Member", style = MaterialTheme.typography.labelSmall) },
+                                    leadingIcon = { Icon(Icons.Rounded.ManageAccounts, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                    label = { Text("Manage Members", style = MaterialTheme.typography.labelSmall) },
                                     modifier = Modifier.testTag("exp_add_member_chip")
                                 )
                             }
@@ -731,8 +735,9 @@ fun ExpensesScreen(
 
             when (activeTab) {
                 ExpenseViewTab.DAILY, ExpenseViewTab.QUICK_ADD -> {
-                    val cfBeforeDay = remember(filteredTransactions, selectedDayStart) {
-                        filteredTransactions.filter { it.dateMillis < selectedDayStart }.sumOf {
+                    val cfBeforeDay = remember(filteredTransactions, selectedDayStart, prefs.carryForwardBalanceEnabled) {
+                        if (!prefs.carryForwardBalanceEnabled) 0.0
+                        else filteredTransactions.filter { it.dateMillis < selectedDayStart }.sumOf {
                             when (it.type) {
                                 "INCOME" -> it.amount
                                 "EXPENSE" -> -it.amount
@@ -838,22 +843,24 @@ fun ExpensesScreen(
                             }
                         }
 
-                        // C/F Carry Forward Row
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("C/F", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = FinanceCalculators.formatInr(cfBeforeDay, masked, showDecimals = true),
-                                    style = MaterialTheme.typography.titleSmall.merge(TabularNumberStyle),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (cfBeforeDay >= 0) MaterialTheme.colorScheme.onSurface else LossRed
-                                )
+                        // C/F Carry Forward Row (shown when Carry Forward is enabled in Data Management)
+                        if (prefs.carryForwardBalanceEnabled) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("C/F (Opening Balance)", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = FinanceCalculators.formatInr(cfBeforeDay, masked, showDecimals = true),
+                                        style = MaterialTheme.typography.titleSmall.merge(TabularNumberStyle),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (cfBeforeDay >= 0) MaterialTheme.colorScheme.onSurface else LossRed
+                                    )
+                                }
                             }
                         }
 
@@ -1361,8 +1368,9 @@ fun ExpensesScreen(
                 }
 
                 ExpenseViewTab.MONTHLY -> {
-                    val cfBeforeMonth = remember(filteredTransactions, selectedMonthStart) {
-                        filteredTransactions.filter { it.dateMillis < selectedMonthStart }.sumOf {
+                    val cfBeforeMonth = remember(filteredTransactions, selectedMonthStart, prefs.carryForwardBalanceEnabled) {
+                        if (!prefs.carryForwardBalanceEnabled) 0.0
+                        else filteredTransactions.filter { it.dateMillis < selectedMonthStart }.sumOf {
                             when (it.type) {
                                 "INCOME" -> it.amount
                                 "EXPENSE" -> -it.amount
@@ -1412,7 +1420,9 @@ fun ExpensesScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    SummaryKeyValueRow("C/F (Carry Forward)", FinanceCalculators.formatInr(cfBeforeMonth, masked, true), MaterialTheme.colorScheme.primary)
+                                    if (prefs.carryForwardBalanceEnabled) {
+                                        SummaryKeyValueRow("C/F (Carry Forward)", FinanceCalculators.formatInr(cfBeforeMonth, masked, true), MaterialTheme.colorScheme.primary)
+                                    }
                                     SummaryKeyValueRow("Total Income (Credit)", FinanceCalculators.formatInr(totalInc, masked, true), GainGreen)
                                     SummaryKeyValueRow("Total Expense (Debit)", FinanceCalculators.formatInr(totalExp, masked, true), LossRed)
                                     HorizontalDivider()
@@ -1466,9 +1476,20 @@ fun ExpensesScreen(
                 }
 
                 ExpenseViewTab.YEARLY -> {
-                    // C/F strictly before Jan 1 of selectedYear
-                    val cfBeforeYear = remember(filteredTransactions, selectedYearStart) {
-                        filteredTransactions.filter { it.dateMillis < selectedYearStart }.sumOf {
+                    val useFiscalAprMar = prefs.useFiscalYearByDefault && prefs.isFiscalYearAprMar
+                    val periodStartMillis = remember(selectedYear, selectedYearStart, useFiscalAprMar) {
+                        if (useFiscalAprMar) {
+                            Calendar.getInstance().apply {
+                                set(selectedYear, Calendar.APRIL, 1, 0, 0, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }.timeInMillis
+                        } else {
+                            selectedYearStart
+                        }
+                    }
+                    val cfBeforeYear = remember(filteredTransactions, periodStartMillis, prefs.carryForwardBalanceEnabled) {
+                        if (!prefs.carryForwardBalanceEnabled) 0.0
+                        else filteredTransactions.filter { it.dateMillis < periodStartMillis }.sumOf {
                             when (it.type) {
                                 "INCOME" -> it.amount
                                 "EXPENSE" -> -it.amount
@@ -1477,17 +1498,25 @@ fun ExpensesScreen(
                         }
                     }
                     val monthLabels = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-                    val yearlyRows = remember(filteredTransactions, selectedYear, cfBeforeYear) {
+                    val orderedYearMonths: List<Pair<Int, Int>> = remember(selectedYear, useFiscalAprMar) {
+                        if (useFiscalAprMar) {
+                            (3..11).map { selectedYear to it } + (0..2).map { (selectedYear + 1) to it }
+                        } else {
+                            (0..11).map { selectedYear to it }
+                        }
+                    }
+                    val yearlyRows = remember(filteredTransactions, orderedYearMonths, cfBeforeYear, prefs.carryForwardBalanceEnabled) {
                         var running = cfBeforeYear
-                        (0..11).map { mIdx ->
+                        orderedYearMonths.map { (yr, mIdx) ->
                             val list = filteredTransactions.filter {
                                 val c = Calendar.getInstance().apply { timeInMillis = it.dateMillis }
-                                c.get(Calendar.YEAR) == selectedYear && c.get(Calendar.MONTH) == mIdx
+                                c.get(Calendar.YEAR) == yr && c.get(Calendar.MONTH) == mIdx
                             }
                             val inc = list.filter { it.type == "INCOME" }.sumOf { it.amount }
                             val exp = list.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-                            running += (inc - exp)
-                            YearlyMonthRow(mIdx, monthLabels[mIdx], inc, exp, running)
+                            running = if (prefs.carryForwardBalanceEnabled) running + (inc - exp) else (inc - exp)
+                            val lbl = if (useFiscalAprMar) "${monthLabels[mIdx]} '${yr % 100}" else monthLabels[mIdx]
+                            YearlyMonthRow(mIdx, lbl, inc, exp, running, yr)
                         }
                     }
 
@@ -1495,7 +1524,7 @@ fun ExpensesScreen(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(bottom = 92.dp)
                     ) {
-                        // Year navigator (< 2026 >)
+                        // Year / Fiscal Year navigator (< FY 2026-27 > or < 2026 >)
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1505,11 +1534,20 @@ fun ExpensesScreen(
                                 IconButton(onClick = { selectedYear -= 1 }) {
                                     Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous year")
                                 }
-                                Text(
-                                    text = selectedYear.toString(),
-                                    style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = if (useFiscalAprMar) "FY $selectedYear–${"%02d".format((selectedYear + 1) % 100)}" else selectedYear.toString(),
+                                        style = MaterialTheme.typography.titleLarge.merge(TabularNumberStyle),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (useFiscalAprMar) {
+                                        Text(
+                                            text = "April to March",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = { selectedYear += 1 }) {
                                     Icon(Icons.Rounded.ChevronRight, contentDescription = "Next year")
                                 }
@@ -1534,33 +1572,36 @@ fun ExpensesScreen(
                         }
 
                         // Highlighted C/F row at top of Yearly table
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("C/F", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(0.75f))
-                                Spacer(Modifier.weight(2f))
-                                Text(
-                                    text = FinanceCalculators.formatInr(cfBeforeYear, masked, showDecimals = true),
-                                    style = MaterialTheme.typography.titleSmall.merge(TabularNumberStyle),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (cfBeforeYear >= 0) MaterialTheme.colorScheme.primary else LossRed,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier.weight(1.1f)
-                                )
+                        if (prefs.carryForwardBalanceEnabled) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("C/F", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(0.75f))
+                                    Spacer(Modifier.weight(2f))
+                                    Text(
+                                        text = FinanceCalculators.formatInr(cfBeforeYear, masked, showDecimals = true),
+                                        style = MaterialTheme.typography.titleSmall.merge(TabularNumberStyle),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (cfBeforeYear >= 0) MaterialTheme.colorScheme.primary else LossRed,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(1.1f)
+                                    )
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
 
-                        // Jan - Dec rows
-                        items(yearlyRows, key = { it.monthIndex }) { row ->
+                        // Month rows
+                        items(yearlyRows, key = { "${it.year}_${it.monthIndex}" }) { row ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        selectedYear = row.year
                                         selectedMonth = row.monthIndex
                                         activeTab = ExpenseViewTab.MONTHLY
                                     }
@@ -1772,32 +1813,27 @@ fun ExpensesScreen(
     }
 
     if (showAddMemberDialog) {
-        var newMemberName by remember { mutableStateOf("") }
-        FullBoxThemedDialog(
-            title = "Add Family Member",
-            subtitle = "Tag expenses for Wife, Husband, Kids, Parents, or any family member",
-            onDismiss = { showAddMemberDialog = false },
-            confirmLabel = "Add Member",
-            confirmTestTag = "save_new_member_btn",
-            compactHeight = true,
-            onConfirm = {
-                val cleaned = newMemberName.trim()
-                if (cleaned.isNotBlank()) {
-                    viewModel.addCustomFamilyMember(cleaned)
-                    quickMember = cleaned
-                    showAddMemberDialog = false
+        FamilyMembersManagerDialog(
+            members = entryMemberOptions,
+            transactions = rawTransactions,
+            onAddMember = { cleaned ->
+                viewModel.addCustomFamilyMember(cleaned)
+                quickMember = cleaned
+            },
+            onRenameMember = { oldName, newName ->
+                viewModel.renameCustomFamilyMember(oldName, newName)
+                if (quickMember.equals(oldName, ignoreCase = true)) {
+                    quickMember = newName
                 }
-            }
-        ) {
-            OutlinedTextField(
-                value = newMemberName,
-                onValueChange = { newMemberName = FinanceCalculators.capitalizeAfterSpaces(it) },
-                label = { Text("Member Name (e.g. Wife, Husband, Son)") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("new_member_name_input")
-            )
-        }
+            },
+            onDeleteMember = { memberName ->
+                viewModel.deleteCustomFamilyMember(memberName)
+                if (quickMember.equals(memberName, ignoreCase = true)) {
+                    quickMember = "Self"
+                }
+            },
+            onDismiss = { showAddMemberDialog = false }
+        )
     }
 
     viewingReceipt?.let { (path, title) ->
@@ -1816,11 +1852,16 @@ fun ExpensesScreen(
     }
 
     if (showFamilySyncDialog) {
+        val savedPwd = remember(showFamilySyncDialog) { viewModel.getSavedBackupPassword() }
         FamilyExpenseSyncDialog(
             firebaseUser = firebaseUser,
             liveSyncViewModel = liveSyncViewModel,
             memberOptions = entryMemberOptions,
-            defaultMember = quickMember,
+            defaultMember = prefs.deviceExpenseMemberLabel.takeIf { it.isNotBlank() && it != "All" } ?: quickMember,
+            designatedFamilyEmail = prefs.familyExpenseEmail,
+            savedBackupPassword = savedPwd,
+            isFamilyMemberRestricted = prefs.isFamilyMemberRestrictedMode,
+            onDesignateFamilyEmail = { email -> viewModel.setFamilyExpenseEmail(email) },
             onExportToUri = { uri, sender, pin ->
                 viewModel.exportFamilySyncPackToUri(uri, sender, pin)
             },
@@ -1832,7 +1873,7 @@ fun ExpensesScreen(
             },
             onSelectLocalPhoneMember = { m ->
                 quickMember = m
-                viewModel.addCustomFamilyMember(m)
+                viewModel.setDeviceExpenseMemberLabel(m)
             },
             onMessage = { viewModel.showMessage(it) },
             onDismiss = { showFamilySyncDialog = false }
@@ -1866,7 +1907,8 @@ private data class YearlyMonthRow(
     val label: String,
     val income: Double,
     val expense: Double,
-    val runningBalance: Double
+    val runningBalance: Double,
+    val year: Int = Calendar.getInstance().get(Calendar.YEAR)
 )
 
 @Composable

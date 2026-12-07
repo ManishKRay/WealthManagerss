@@ -145,6 +145,30 @@ class FamilyLiveSyncRepository(
         )
     }
 
+    suspend fun fetchHouseholdExpensesOnce(
+        householdId: String,
+        uid: String
+    ): Result<List<SharedHouseholdExpense>> {
+        val path = "households/$householdId/expenses"
+        return try {
+            requireUserId()
+            require(householdId.isNotBlank() && uid.isNotBlank()) { "Household ID and UID required." }
+            val snap = db.collection("households")
+                .document(householdId)
+                .collection("expenses")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val list = snap.toObjects(SharedHouseholdExpense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun ensureUserProfile(
         displayName: String,
         deviceMemberLabel: String
@@ -588,6 +612,130 @@ class FamilyLiveSyncRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Private Gmail-Linked AES-256 Encrypted Wealth Cloud Backup ---
+    fun observeLatestWealthBackup(uid: String): Flow<WealthCloudBackupDoc?> = flow {
+        require(uid.isNotBlank()) { "User ID must not be blank." }
+        val path = "users/$uid/wealth_backups/latest"
+        emitAll(
+            db.collection("users")
+                .document(uid)
+                .collection("wealth_backups")
+                .document("latest")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(WealthCloudBackupDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else null
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun uploadWealthCloudBackup(
+        encryptedBase64: String,
+        sizeBytes: Long,
+        recordCount: Int,
+        deviceLabel: String,
+        updatedAtMillis: Long
+    ): Result<WealthCloudBackupDoc> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Sign in with Google first."))
+        val path = "users/$uid/wealth_backups/latest"
+        return try {
+            requireUserId()
+            require(encryptedBase64.isNotBlank() && encryptedBase64.length <= 920_000) {
+                "Cloud backup exceeds 900 KB limit. Use local Drive / File AES-256 backup for very large vaults."
+            }
+            val safeSize = sizeBytes.coerceIn(1L, 1_048_576L)
+            val safeRecords = recordCount.coerceIn(0, 100_000)
+            val safeDevice = sanitizeLabel(deviceLabel, "Android Phone", 60)
+            val safeUpdated = if (updatedAtMillis > 0L) updatedAtMillis else System.currentTimeMillis()
+
+            val docRef = db.collection("users")
+                .document(uid)
+                .collection("wealth_backups")
+                .document("latest")
+
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(
+                    mapOf(
+                        "backupVersion" to 1,
+                        "sizeBytes" to safeSize,
+                        "recordCount" to safeRecords,
+                        "deviceLabel" to safeDevice,
+                        "encryptedPayload" to encryptedBase64,
+                        "updatedAtMillis" to safeUpdated,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "ownerUid" to uid,
+                        "backupVersion" to 1,
+                        "sizeBytes" to safeSize,
+                        "recordCount" to safeRecords,
+                        "deviceLabel" to safeDevice,
+                        "encryptedPayload" to encryptedBase64,
+                        "updatedAtMillis" to safeUpdated,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(
+                WealthCloudBackupDoc(
+                    id = "latest",
+                    ownerUid = uid,
+                    backupVersion = 1,
+                    sizeBytes = safeSize,
+                    recordCount = safeRecords,
+                    deviceLabel = safeDevice,
+                    encryptedPayload = encryptedBase64,
+                    updatedAtMillis = safeUpdated
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchLatestWealthBackup(): Result<WealthCloudBackupDoc?> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Sign in with Google first."))
+        val path = "users/$uid/wealth_backups/latest"
+        return try {
+            requireUserId()
+            val snap = db.collection("users")
+                .document(uid)
+                .collection("wealth_backups")
+                .document("latest")
+                .get()
+                .await()
+            val doc = if (snap.exists()) {
+                snap.toObject(WealthCloudBackupDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+            Result.success(doc)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
         }
     }

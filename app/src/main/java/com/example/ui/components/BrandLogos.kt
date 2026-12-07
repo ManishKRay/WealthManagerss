@@ -429,7 +429,7 @@ fun CascadingBrandLogo(
     val request = remember(currentUrl, context) {
         ImageRequest.Builder(context)
             .data(currentUrl)
-            .addHeader("User-Agent", "Mozilla/5.0 (Android; DhanVault/1.0)")
+            .addHeader("User-Agent", "Mozilla/5.0 (Android; WealthManager/1.0)")
             .crossfade(true)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)

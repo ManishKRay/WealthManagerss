@@ -292,3 +292,73 @@ test("Husband and Wife can create, list, edit, and soft-delete shared expenses; 
       .set(validExpense(WIFE_UID, [HUSBAND_UID, WIFE_UID], "Wife", 200))
   );
 });
+
+// --- 5. Private Gmail-Linked AES-256 Wealth Cloud Backup Isolation ---
+test("Owner can create, update, read, list, and delete private wealth_backups; other users and invalid payloads are blocked", async () => {
+  const ownerDb = testEnv.authenticatedContext(HUSBAND_UID).firestore();
+  const familyDb = testEnv.authenticatedContext(WIFE_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const now = pastDate(2000);
+  const validBackup = {
+    ownerUid: HUSBAND_UID,
+    backupVersion: 1,
+    sizeBytes: 42000,
+    recordCount: 128,
+    deviceLabel: "Pixel 9",
+    encryptedPayload: "REhBTlYyNTZfZW5jcnlwdGVkX3BheWxvYWQ=",
+    updatedAtMillis: Date.now() - 1000,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const ownerDoc = ownerDb.collection("users").doc(HUSBAND_UID).collection("wealth_backups").doc("latest");
+  await assertSucceeds(ownerDoc.set(validBackup));
+  await assertSucceeds(ownerDoc.get());
+  await assertSucceeds(ownerDb.collection("users").doc(HUSBAND_UID).collection("wealth_backups").get());
+
+  // Owner partial update succeeds
+  await assertSucceeds(
+    ownerDoc.update({
+      sizeBytes: 45120,
+      recordCount: 135,
+      encryptedPayload: "REhBTlYyNTZfdXBkYXRlZF9wYXlsb2Fk",
+      updatedAtMillis: Date.now(),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Separate family member / unauthenticated user strictly blocked
+  await assertFails(familyDb.collection("users").doc(HUSBAND_UID).collection("wealth_backups").doc("latest").get());
+  await assertFails(familyDb.collection("users").doc(HUSBAND_UID).collection("wealth_backups").get());
+  await assertFails(
+    familyDb.collection("users").doc(HUSBAND_UID).collection("wealth_backups").doc("latest").update({
+      sizeBytes: 10,
+      updatedAt: pastDate(400),
+    })
+  );
+  await assertFails(unauthDb.collection("users").doc(HUSBAND_UID).collection("wealth_backups").doc("latest").get());
+
+  // Ghost field & immutable ownerUid/createdAt change blocked
+  await assertFails(
+    ownerDoc.update({
+      extraHackField: true,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    ownerDoc.update({
+      ownerUid: WIFE_UID,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    ownerDoc.update({
+      createdAt: pastDate(100),
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Owner delete succeeds
+  await assertSucceeds(ownerDoc.delete());
+});

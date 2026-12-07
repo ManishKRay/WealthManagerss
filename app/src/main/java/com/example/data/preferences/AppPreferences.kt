@@ -82,7 +82,20 @@ data class UserPreferences(
     val lastExpensesTab: String = "DAILY",
     val lastSalarySubTab: String = "SALARY",
     val lastVaultTab: String = "INSURANCE",
-    val lastSettingsTab: Int = 0
+    val lastSettingsTab: Int = 0,
+    // Saved AES-256 password, Gmail separation, Auto-Fetch, Data Management & Family Reset Guard
+    val rememberBackupPassword: Boolean = true,
+    val carryForwardBalanceEnabled: Boolean = true,
+    val useFiscalYearByDefault: Boolean = true,
+    val autoFetchCloudBackup: Boolean = true,
+    val autoFetchExpensesSync: Boolean = true,
+    val isFamilyMemberRestrictedMode: Boolean = false,
+    val deviceExpenseMemberLabel: String = "Self",
+    val familyExpenseEmail: String = "",
+    val wealthOwnerEmail: String = "",
+    val lastCloudBackupMillis: Long = 0L,
+    val lastCloudBackupSizeBytes: Long = 0L,
+    val lastCloudBackupEmail: String = ""
 ) {
     val hasVaultPin: Boolean
         get() = isAppLockEnabled && pinHash.isNotBlank()
@@ -146,6 +159,18 @@ class AppPreferencesRepository(private val context: Context) {
         val LAST_SALARY_SUB_TAB = stringPreferencesKey("last_salary_sub_tab")
         val LAST_VAULT_TAB = stringPreferencesKey("last_vault_tab")
         val LAST_SETTINGS_TAB = intPreferencesKey("last_settings_tab")
+        val REMEMBER_BACKUP_PASSWORD = booleanPreferencesKey("remember_backup_password")
+        val CARRY_FORWARD_BALANCE = booleanPreferencesKey("carry_forward_balance")
+        val USE_FISCAL_YEAR_DEFAULT = booleanPreferencesKey("use_fiscal_year_default")
+        val AUTO_FETCH_CLOUD_BACKUP = booleanPreferencesKey("auto_fetch_cloud_backup")
+        val AUTO_FETCH_EXPENSES_SYNC = booleanPreferencesKey("auto_fetch_expenses_sync")
+        val FAMILY_MEMBER_RESTRICTED = booleanPreferencesKey("family_member_restricted")
+        val DEVICE_EXPENSE_MEMBER_LABEL = stringPreferencesKey("device_expense_member_label")
+        val FAMILY_EXPENSE_EMAIL = stringPreferencesKey("family_expense_email")
+        val WEALTH_OWNER_EMAIL = stringPreferencesKey("wealth_owner_email")
+        val LAST_CLOUD_BACKUP_MILLIS = longPreferencesKey("last_cloud_backup_millis")
+        val LAST_CLOUD_BACKUP_SIZE = longPreferencesKey("last_cloud_backup_size")
+        val LAST_CLOUD_BACKUP_EMAIL = stringPreferencesKey("last_cloud_backup_email")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { p ->
@@ -203,7 +228,19 @@ class AppPreferencesRepository(private val context: Context) {
             lastExpensesTab = p[Keys.LAST_EXPENSES_TAB] ?: syncPrefs.getString("last_expenses_tab", "DAILY") ?: "DAILY",
             lastSalarySubTab = p[Keys.LAST_SALARY_SUB_TAB] ?: syncPrefs.getString("last_salary_sub_tab", "SALARY") ?: "SALARY",
             lastVaultTab = p[Keys.LAST_VAULT_TAB] ?: syncPrefs.getString("last_vault_tab", "INSURANCE") ?: "INSURANCE",
-            lastSettingsTab = p[Keys.LAST_SETTINGS_TAB] ?: syncPrefs.getInt("last_settings_tab", 0)
+            lastSettingsTab = p[Keys.LAST_SETTINGS_TAB] ?: syncPrefs.getInt("last_settings_tab", 0),
+            rememberBackupPassword = p[Keys.REMEMBER_BACKUP_PASSWORD] ?: syncPrefs.getBoolean("remember_backup_password", true),
+            carryForwardBalanceEnabled = p[Keys.CARRY_FORWARD_BALANCE] ?: syncPrefs.getBoolean("carry_forward_balance", true),
+            useFiscalYearByDefault = p[Keys.USE_FISCAL_YEAR_DEFAULT] ?: syncPrefs.getBoolean("use_fiscal_year_default", true),
+            autoFetchCloudBackup = p[Keys.AUTO_FETCH_CLOUD_BACKUP] ?: syncPrefs.getBoolean("auto_fetch_cloud_backup", true),
+            autoFetchExpensesSync = p[Keys.AUTO_FETCH_EXPENSES_SYNC] ?: syncPrefs.getBoolean("auto_fetch_expenses_sync", true),
+            isFamilyMemberRestrictedMode = p[Keys.FAMILY_MEMBER_RESTRICTED] ?: syncPrefs.getBoolean("family_member_restricted", false),
+            deviceExpenseMemberLabel = p[Keys.DEVICE_EXPENSE_MEMBER_LABEL] ?: syncPrefs.getString("device_expense_member_label", "Self") ?: "Self",
+            familyExpenseEmail = p[Keys.FAMILY_EXPENSE_EMAIL] ?: syncPrefs.getString("family_expense_email", "") ?: "",
+            wealthOwnerEmail = p[Keys.WEALTH_OWNER_EMAIL] ?: syncPrefs.getString("wealth_owner_email", "") ?: "",
+            lastCloudBackupMillis = p[Keys.LAST_CLOUD_BACKUP_MILLIS] ?: syncPrefs.getLong("last_cloud_backup_millis", 0L),
+            lastCloudBackupSizeBytes = p[Keys.LAST_CLOUD_BACKUP_SIZE] ?: syncPrefs.getLong("last_cloud_backup_size", 0L),
+            lastCloudBackupEmail = p[Keys.LAST_CLOUD_BACKUP_EMAIL] ?: syncPrefs.getString("last_cloud_backup_email", "") ?: ""
         )
         writeSnapshotToSyncPrefs(resolved)
         resolved
@@ -265,7 +302,19 @@ class AppPreferencesRepository(private val context: Context) {
                 lastExpensesTab = syncPrefs.getString("last_expenses_tab", "DAILY") ?: "DAILY",
                 lastSalarySubTab = syncPrefs.getString("last_salary_sub_tab", "SALARY") ?: "SALARY",
                 lastVaultTab = syncPrefs.getString("last_vault_tab", "INSURANCE") ?: "INSURANCE",
-                lastSettingsTab = syncPrefs.getInt("last_settings_tab", 0)
+                lastSettingsTab = syncPrefs.getInt("last_settings_tab", 0),
+                rememberBackupPassword = syncPrefs.getBoolean("remember_backup_password", true),
+                carryForwardBalanceEnabled = syncPrefs.getBoolean("carry_forward_balance", true),
+                useFiscalYearByDefault = syncPrefs.getBoolean("use_fiscal_year_default", true),
+                autoFetchCloudBackup = syncPrefs.getBoolean("auto_fetch_cloud_backup", true),
+                autoFetchExpensesSync = syncPrefs.getBoolean("auto_fetch_expenses_sync", true),
+                isFamilyMemberRestrictedMode = syncPrefs.getBoolean("family_member_restricted", false),
+                deviceExpenseMemberLabel = syncPrefs.getString("device_expense_member_label", "Self") ?: "Self",
+                familyExpenseEmail = syncPrefs.getString("family_expense_email", "") ?: "",
+                wealthOwnerEmail = syncPrefs.getString("wealth_owner_email", "") ?: "",
+                lastCloudBackupMillis = syncPrefs.getLong("last_cloud_backup_millis", 0L),
+                lastCloudBackupSizeBytes = syncPrefs.getLong("last_cloud_backup_size", 0L),
+                lastCloudBackupEmail = syncPrefs.getString("last_cloud_backup_email", "") ?: ""
             )
         }
         return runCatching {
@@ -326,6 +375,18 @@ class AppPreferencesRepository(private val context: Context) {
             .putString("last_salary_sub_tab", u.lastSalarySubTab)
             .putString("last_vault_tab", u.lastVaultTab)
             .putInt("last_settings_tab", u.lastSettingsTab)
+            .putBoolean("remember_backup_password", u.rememberBackupPassword)
+            .putBoolean("carry_forward_balance", u.carryForwardBalanceEnabled)
+            .putBoolean("use_fiscal_year_default", u.useFiscalYearByDefault)
+            .putBoolean("auto_fetch_cloud_backup", u.autoFetchCloudBackup)
+            .putBoolean("auto_fetch_expenses_sync", u.autoFetchExpensesSync)
+            .putBoolean("family_member_restricted", u.isFamilyMemberRestrictedMode)
+            .putString("device_expense_member_label", u.deviceExpenseMemberLabel)
+            .putString("family_expense_email", u.familyExpenseEmail)
+            .putString("wealth_owner_email", u.wealthOwnerEmail)
+            .putLong("last_cloud_backup_millis", u.lastCloudBackupMillis)
+            .putLong("last_cloud_backup_size", u.lastCloudBackupSizeBytes)
+            .putString("last_cloud_backup_email", u.lastCloudBackupEmail)
             .apply()
     }
 
@@ -430,6 +491,95 @@ class AppPreferencesRepository(private val context: Context) {
                 syncPrefs.edit().putBoolean("has_snapshot", true).putString("custom_family_members_csv", joined).apply()
             }
         }
+    }
+
+    suspend fun renameCustomFamilyMember(oldName: String, newName: String): Boolean {
+        val cleanedOld = oldName.trim().replace("|", "")
+        val cleanedNew = newName.trim().replace("|", "")
+        if (cleanedOld.isBlank() || cleanedNew.isBlank()) return false
+        if (cleanedOld.equals("Self", ignoreCase = true) || cleanedOld.equals("All", ignoreCase = true)) return false
+        if (cleanedNew.equals("All", ignoreCase = true) || cleanedNew.equals("Self", ignoreCase = true)) return false
+
+        var renamed = false
+        context.dataStore.edit { prefs ->
+            val current = (prefs[Keys.CUSTOM_FAMILY_MEMBERS_CSV] ?: "Self|Husband|Wife|Father|Mother")
+                .split("|")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableList()
+            val idx = current.indexOfFirst { it.equals(cleanedOld, ignoreCase = true) }
+            if (idx < 0) return@edit
+            val conflictIdx = current.indexOfFirst { it.equals(cleanedNew, ignoreCase = true) }
+            if (conflictIdx >= 0 && conflictIdx != idx) return@edit
+
+            current[idx] = cleanedNew
+            val joined = current.joinToString("|")
+            prefs[Keys.CUSTOM_FAMILY_MEMBERS_CSV] = joined
+
+            val editor = syncPrefs.edit()
+                .putBoolean("has_snapshot", true)
+                .putString("custom_family_members_csv", joined)
+
+            val active = prefs[Keys.ACTIVE_FAMILY] ?: syncPrefs.getString("active_family", "All") ?: "All"
+            if (active.equals(cleanedOld, ignoreCase = true)) {
+                prefs[Keys.ACTIVE_FAMILY] = cleanedNew
+                editor.putString("active_family", cleanedNew)
+            }
+
+            val deviceTag = prefs[Keys.DEVICE_EXPENSE_MEMBER_LABEL]
+                ?: syncPrefs.getString("device_expense_member_label", "Self") ?: "Self"
+            if (deviceTag.equals(cleanedOld, ignoreCase = true)) {
+                prefs[Keys.DEVICE_EXPENSE_MEMBER_LABEL] = cleanedNew
+                editor.putString("device_expense_member_label", cleanedNew)
+            }
+
+            editor.apply()
+            renamed = true
+        }
+        return renamed
+    }
+
+    suspend fun deleteCustomFamilyMember(memberName: String): Boolean {
+        val cleaned = memberName.trim().replace("|", "")
+        if (cleaned.isBlank() || cleaned.equals("Self", ignoreCase = true) || cleaned.equals("All", ignoreCase = true)) {
+            return false
+        }
+        var removed = false
+        context.dataStore.edit { prefs ->
+            val current = (prefs[Keys.CUSTOM_FAMILY_MEMBERS_CSV] ?: "Self|Husband|Wife|Father|Mother")
+                .split("|")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableList()
+            val didRemove = current.removeAll { it.equals(cleaned, ignoreCase = true) }
+            if (!didRemove) return@edit
+            if (current.none { it.equals("Self", ignoreCase = true) }) {
+                current.add(0, "Self")
+            }
+            val joined = current.joinToString("|")
+            prefs[Keys.CUSTOM_FAMILY_MEMBERS_CSV] = joined
+
+            val editor = syncPrefs.edit()
+                .putBoolean("has_snapshot", true)
+                .putString("custom_family_members_csv", joined)
+
+            val active = prefs[Keys.ACTIVE_FAMILY] ?: syncPrefs.getString("active_family", "All") ?: "All"
+            if (active.equals(cleaned, ignoreCase = true)) {
+                prefs[Keys.ACTIVE_FAMILY] = "Self"
+                editor.putString("active_family", "Self")
+            }
+
+            val deviceTag = prefs[Keys.DEVICE_EXPENSE_MEMBER_LABEL]
+                ?: syncPrefs.getString("device_expense_member_label", "Self") ?: "Self"
+            if (deviceTag.equals(cleaned, ignoreCase = true)) {
+                prefs[Keys.DEVICE_EXPENSE_MEMBER_LABEL] = "Self"
+                editor.putString("device_expense_member_label", "Self")
+            }
+
+            editor.apply()
+            removed = true
+        }
+        return removed
     }
 
     suspend fun clearSuggestionHistory() {
@@ -620,5 +770,68 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setLastSettingsTab(tabIndex: Int) {
         syncPrefs.edit().putBoolean("has_snapshot", true).putInt("last_settings_tab", tabIndex).apply()
         context.dataStore.edit { it[Keys.LAST_SETTINGS_TAB] = tabIndex }
+    }
+
+    suspend fun setRememberBackupPassword(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("has_snapshot", true).putBoolean("remember_backup_password", enabled).apply()
+        context.dataStore.edit { it[Keys.REMEMBER_BACKUP_PASSWORD] = enabled }
+    }
+
+    suspend fun setCarryForwardBalanceEnabled(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("has_snapshot", true).putBoolean("carry_forward_balance", enabled).apply()
+        context.dataStore.edit { it[Keys.CARRY_FORWARD_BALANCE] = enabled }
+    }
+
+    suspend fun setUseFiscalYearByDefault(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("has_snapshot", true).putBoolean("use_fiscal_year_default", enabled).apply()
+        context.dataStore.edit { it[Keys.USE_FISCAL_YEAR_DEFAULT] = enabled }
+    }
+
+    suspend fun setAutoFetchCloudBackup(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("has_snapshot", true).putBoolean("auto_fetch_cloud_backup", enabled).apply()
+        context.dataStore.edit { it[Keys.AUTO_FETCH_CLOUD_BACKUP] = enabled }
+    }
+
+    suspend fun setAutoFetchExpensesSync(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("has_snapshot", true).putBoolean("auto_fetch_expenses_sync", enabled).apply()
+        context.dataStore.edit { it[Keys.AUTO_FETCH_EXPENSES_SYNC] = enabled }
+    }
+
+    suspend fun setFamilyMemberRestrictedMode(enabled: Boolean) {
+        syncPrefs.edit().putBoolean("has_snapshot", true).putBoolean("family_member_restricted", enabled).apply()
+        context.dataStore.edit { it[Keys.FAMILY_MEMBER_RESTRICTED] = enabled }
+    }
+
+    suspend fun setDeviceExpenseMemberLabel(label: String) {
+        val cleaned = label.trim().ifBlank { "Self" }
+        syncPrefs.edit().putBoolean("has_snapshot", true).putString("device_expense_member_label", cleaned).apply()
+        context.dataStore.edit { it[Keys.DEVICE_EXPENSE_MEMBER_LABEL] = cleaned }
+    }
+
+    suspend fun setFamilyExpenseEmail(email: String) {
+        val cleaned = email.trim().lowercase()
+        syncPrefs.edit().putBoolean("has_snapshot", true).putString("family_expense_email", cleaned).apply()
+        context.dataStore.edit { it[Keys.FAMILY_EXPENSE_EMAIL] = cleaned }
+    }
+
+    suspend fun setWealthOwnerEmail(email: String) {
+        val cleaned = email.trim().lowercase()
+        syncPrefs.edit().putBoolean("has_snapshot", true).putString("wealth_owner_email", cleaned).apply()
+        context.dataStore.edit { it[Keys.WEALTH_OWNER_EMAIL] = cleaned }
+    }
+
+    suspend fun recordCloudBackupMetadata(updatedAtMillis: Long, sizeBytes: Long, email: String) {
+        val cleanedEmail = email.trim().lowercase()
+        syncPrefs.edit()
+            .putBoolean("has_snapshot", true)
+            .putLong("last_cloud_backup_millis", updatedAtMillis)
+            .putLong("last_cloud_backup_size", sizeBytes)
+            .putString("last_cloud_backup_email", cleanedEmail)
+            .apply()
+        context.dataStore.edit {
+            it[Keys.LAST_CLOUD_BACKUP_MILLIS] = updatedAtMillis
+            it[Keys.LAST_CLOUD_BACKUP_SIZE] = sizeBytes
+            it[Keys.LAST_CLOUD_BACKUP_EMAIL] = cleanedEmail
+        }
     }
 }

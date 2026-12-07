@@ -1,5 +1,7 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.os.Build
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -7,9 +9,12 @@ import com.example.data.cloud.FamilyHousehold
 import com.example.data.cloud.FamilyLiveSyncRepository
 import com.example.data.cloud.SharedHouseholdExpense
 import com.example.data.cloud.UserSyncProfile
+import com.example.data.cloud.WealthCloudBackupDoc
 import com.example.data.cloud.friendlyFirestoreErrorMessage
 import com.example.data.local.AppDatabase
 import com.example.data.local.TransactionEntity
+import com.example.data.security.FreeCloudSyncManager
+import com.example.data.security.VaultCryptoManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +33,11 @@ import kotlin.math.roundToLong
 data class LiveSyncUiState(
     val isInitializing: Boolean = true,
     val isBusy: Boolean = false,
+    val isCloudBackupBusy: Boolean = false,
     val userProfile: UserSyncProfile? = null,
     val myHouseholds: List<FamilyHousehold> = emptyList(),
     val activeHousehold: FamilyHousehold? = null,
+    val latestCloudBackup: WealthCloudBackupDoc? = null,
     val syncedCloudCount: Int = 0,
     val lastSyncedAtMillis: Long = 0L,
     val statusBanner: String? = null,
@@ -39,15 +46,25 @@ data class LiveSyncUiState(
 
 /**
  * Auth-gated ViewModel (instantiated strictly inside key(uid) when Firebase.auth.currentUser != null).
- * Bridges real-time Firestore household snapshots seamlessly with local Room transactions
- * so Wife and Husband see each other's expenses live across phones without tapping Share.
+ * Supports:
+ * 1) Same-Gmail multi-device & invite-code Husband/Wife real-time expense sync (each phone keeps its own local member label).
+ * 2) Private Gmail-linked AES-256 Wealth Cloud Backup & Auto-Fetch Latest Edit (strictly isolated by Gmail account).
  */
 class FamilyLiveSyncViewModel(
+    private val appContext: Context,
     private val repo: FamilyLiveSyncRepository,
     private val localDb: AppDatabase,
     private val currentUserId: String,
+    private val currentUserEmail: String,
     private val initialDisplayName: String,
-    private val initialMemberLabel: String,
+    private val getLocalDeviceMemberLabel: () -> String,
+    private val getWealthOwnerEmail: () -> String,
+    private val getFamilyExpenseEmail: () -> String,
+    private val isAutoFetchCloudEnabled: () -> Boolean,
+    private val isAutoFetchExpensesEnabled: () -> Boolean = { true },
+    private val isFamilyMemberRestricted: () -> Boolean,
+    private val getLastCloudBackupMillis: () -> Long,
+    private val onCloudBackupMetadataSynced: (updatedAtMillis: Long, sizeBytes: Long, email: String) -> Unit,
     private val onMemberDiscovered: (String) -> Unit,
     private val onStatusNotice: (String) -> Unit,
     private val onWidgetRefresh: () -> Unit
@@ -59,9 +76,12 @@ class FamilyLiveSyncViewModel(
     private var profileJob: Job? = null
     private var householdsJob: Job? = null
     private var expensesJob: Job? = null
+    private var cloudBackupJob: Job? = null
     private var activeListeningHouseholdId: String? = null
     private var lastKnownMemberCount: Int = 0
     private var latestCloudExpenses: List<SharedHouseholdExpense> = emptyList()
+    private var autoCreatedSameGmailHousehold = false
+    private var autoFetchedBackupMillis: Long = 0L
 
     init {
         if (currentUserId.isNotBlank()) {
@@ -71,9 +91,10 @@ class FamilyLiveSyncViewModel(
 
     private fun startAuthenticatedSync() {
         viewModelScope.launch {
+            val localLabel = getLocalDeviceMemberLabel().ifBlank { "Self" }
             repo.ensureUserProfile(
-                displayName = initialDisplayName.ifBlank { initialMemberLabel },
-                deviceMemberLabel = initialMemberLabel.ifBlank { "Self" }
+                displayName = initialDisplayName.ifBlank { localLabel },
+                deviceMemberLabel = localLabel
             ).onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -134,7 +155,14 @@ class FamilyLiveSyncViewModel(
                             errorMessage = null
                         )
                     }
-                    resolveActiveHousehold()
+                    // Account #1 is dedicated to Expenses & Family Sync: if no household exists yet for this
+                    // Gmail, auto-create one so multiple family devices signed into the same Expenses Gmail sync immediately.
+                    if (households.isEmpty() && !autoCreatedSameGmailHousehold) {
+                        autoCreatedSameGmailHousehold = true
+                        createHousehold("Family Expenses", getLocalDeviceMemberLabel().ifBlank { "Self" })
+                    } else {
+                        resolveActiveHousehold()
+                    }
                 }
         }
     }
@@ -194,6 +222,15 @@ class FamilyLiveSyncViewModel(
                 .collect { cloudList ->
                     latestCloudExpenses = cloudList
                     val activeCount = cloudList.count { !it.deleted }
+                    if (!isAutoFetchExpensesEnabled()) {
+                        _uiState.update {
+                            it.copy(
+                                syncedCloudCount = activeCount,
+                                errorMessage = null
+                            )
+                        }
+                        return@collect
+                    }
                     val merged = applyCloudExpensesToRoom(cloudList)
                     _uiState.update {
                         it.copy(
@@ -450,7 +487,9 @@ class FamilyLiveSyncViewModel(
         val household = _uiState.value.activeHousehold ?: return
         if (tx.type != "EXPENSE" && tx.type != "INCOME") return
         if (tx.amount <= 0.0) return
-        val fallbackLabel = _uiState.value.userProfile?.deviceMemberLabel
+        // Prefer this phone's local device member label so two phones sharing the same Gmail keep distinct tags (Wife / Husband)
+        val fallbackLabel = getLocalDeviceMemberLabel().takeIf { it.isNotBlank() && it != "All" }
+            ?: _uiState.value.userProfile?.deviceMemberLabel
             ?: household.memberLabels[currentUserId]
             ?: "Self"
 
@@ -528,15 +567,89 @@ class FamilyLiveSyncViewModel(
     }
 
     /**
+     * One-tap Expenses Sync (top-bar Auto-Sync icon & Settings → Backup & Export):
+     * Fetches the latest cloud expenses from Firestore, merges them into Room, AND uploads any unsynced local edits.
+     */
+    fun syncExpensesNow() {
+        val household = _uiState.value.activeHousehold
+        if (household == null) {
+            createHousehold("Family Expenses", getLocalDeviceMemberLabel().ifBlank { "Self" })
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+            var fetchedChanges = 0
+            var cloudTotal = _uiState.value.syncedCloudCount
+            repo.fetchHouseholdExpensesOnce(household.id, currentUserId)
+                .onSuccess { cloudList ->
+                    latestCloudExpenses = cloudList
+                    cloudTotal = cloudList.count { !it.deleted }
+                    fetchedChanges = applyCloudExpensesToRoom(cloudList)
+                    if (fetchedChanges > 0) onWidgetRefresh()
+                }
+                .onFailure { err ->
+                    val msg = friendlyFirestoreErrorMessage(err, "Could not fetch cloud expenses.")
+                    _uiState.update { it.copy(isBusy = false, errorMessage = msg) }
+                    onStatusNotice(msg)
+                    return@launch
+                }
+
+            val fallbackLabel = getLocalDeviceMemberLabel().takeIf { it.isNotBlank() && it != "All" }
+                ?: _uiState.value.userProfile?.deviceMemberLabel
+                ?: household.memberLabels[currentUserId]
+                ?: "Self"
+            val unsynced = withContext(Dispatchers.IO) {
+                localDb.transactionDao().getAllOnce().filter { tx ->
+                    (tx.type == "EXPENSE" || tx.type == "INCOME") &&
+                        tx.amount > 0.0 &&
+                        !tx.referenceId.startsWith(FamilyLiveSyncRepository.CLOUD_REF_PREFIX)
+                }
+            }
+            var uploaded = 0
+            for (tx in unsynced) {
+                repo.upsertSharedExpense(household, tx, fallbackLabel).onSuccess { docId ->
+                    val ref = FamilyLiveSyncRepository.toCloudReferenceId(docId)
+                    withContext(Dispatchers.IO) {
+                        localDb.transactionDao().upsert(tx.copy(referenceId = ref))
+                    }
+                    uploaded++
+                }
+            }
+            val msg = when {
+                fetchedChanges > 0 && uploaded > 0 ->
+                    "Expenses synced: fetched $fetchedChanges edit(s) & uploaded $uploaded."
+                fetchedChanges > 0 ->
+                    "Fetched $fetchedChanges latest expense edit(s) from '${household.name}'."
+                uploaded > 0 ->
+                    "Uploaded $uploaded local expense(s) to '${household.name}'."
+                else ->
+                    "Expenses up to date ($cloudTotal synced in '${household.name}')."
+            }
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    syncedCloudCount = maxOf(cloudTotal, cloudTotal + uploaded),
+                    lastSyncedAtMillis = System.currentTimeMillis(),
+                    statusBanner = msg,
+                    errorMessage = null
+                )
+            }
+            onStatusNotice(msg)
+        }
+    }
+
+    /**
      * Detach all active Firestore listeners synchronously before signing out to prevent PERMISSION_DENIED races.
      */
     fun detachListenersForSignOut() {
         expensesJob?.cancel()
         householdsJob?.cancel()
         profileJob?.cancel()
+        cloudBackupJob?.cancel()
         expensesJob = null
         householdsJob = null
         profileJob = null
+        cloudBackupJob = null
         activeListeningHouseholdId = null
     }
 

@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,7 +27,12 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.cloud.getExpensesFirebaseAuth
+import com.example.data.cloud.getWealthFirebaseAuth
+import com.example.data.cloud.onGoogleSignInClicked
+import com.example.data.cloud.signOutGoogle
 import com.example.data.preferences.AppFontOption
 import com.example.data.preferences.ThemeMode
 import com.example.data.security.BiometricCapability
@@ -43,12 +47,17 @@ import com.example.ui.theme.GainGreen
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.fontFamilyFor
 import com.example.ui.viewmodel.DhanVaultViewModel
+import com.example.ui.viewmodel.FamilyLiveSyncViewModel
+import com.example.ui.viewmodel.WealthCloudVaultViewModel
+import com.google.firebase.auth.FirebaseUser
 import java.text.SimpleDateFormat
 import java.util.*
 
 private enum class SettingsTab(val label: String) {
+    QUICK_SETTINGS("Quick Settings"),
+    BACKUP("Backup & Export"),
     APPEARANCE("Theme & Fonts"),
-    BACKUP("AES-256 Backup"),
+    DATA_MANAGEMENT("Data Management"),
     SECURITY("Profile & Lock"),
     MODULES("Modules")
 }
@@ -57,28 +66,39 @@ private enum class SettingsTab(val label: String) {
 fun SettingsScreen(
     viewModel: DhanVaultViewModel,
     initialTabIndex: Int = 0,
+    expensesUser: FirebaseUser? = null,
+    wealthUser: FirebaseUser? = null,
+    liveSyncViewModel: FamilyLiveSyncViewModel? = null,
+    wealthCloudViewModel: WealthCloudVaultViewModel? = null,
     biometricCapability: BiometricCapability = BiometricCapability(
         BiometricCapabilityStatus.HARDWARE_UNAVAILABLE,
         "Checking..."
     ),
     onConfirmWithBiometric: (reason: String, onConfirmed: () -> Unit) -> Unit = { _, onConfirmed -> onConfirmed() },
     onConfirmSensitiveAction: (reason: String, onConfirmed: () -> Unit) -> Unit = onConfirmWithBiometric,
-    onOpenBiometricSettings: () -> Unit = {}
+    onOpenBiometricSettings: () -> Unit = {},
+    onNavigateToWealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val authScope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val expensesAuth = remember { getExpensesFirebaseAuth() }
+    val wealthAuth = remember(context) { getWealthFirebaseAuth(context) }
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val snapshots by viewModel.localSnapshots.collectAsStateWithLifecycle()
     val rawTxCount by viewModel.rawTransactions.collectAsStateWithLifecycle()
     val rawAccountsCount by viewModel.rawBankAccounts.collectAsStateWithLifecycle()
     val rawInvCount by viewModel.rawInvestments.collectAsStateWithLifecycle()
     val rawLoansCount by viewModel.rawLoans.collectAsStateWithLifecycle()
     val budgetsCount by viewModel.budgets.collectAsStateWithLifecycle()
+    val customCategoryConfigs by viewModel.customCategoryConfigs.collectAsStateWithLifecycle()
+    val liveSyncState = liveSyncViewModel?.uiState?.collectAsStateWithLifecycle()?.value
+    val wealthCloudState = wealthCloudViewModel?.uiState?.collectAsStateWithLifecycle()?.value
 
     var activeTab by remember {
-        mutableStateOf(SettingsTab.entries.getOrElse(initialTabIndex) { SettingsTab.APPEARANCE })
+        mutableStateOf(SettingsTab.entries.getOrElse(initialTabIndex) { SettingsTab.QUICK_SETTINGS })
     }
     LaunchedEffect(initialTabIndex) {
-        activeTab = SettingsTab.entries.getOrElse(initialTabIndex) { SettingsTab.APPEARANCE }
+        activeTab = SettingsTab.entries.getOrElse(initialTabIndex) { SettingsTab.QUICK_SETTINGS }
     }
     LaunchedEffect(activeTab) {
         val idx = SettingsTab.entries.indexOf(activeTab).coerceAtLeast(0)
@@ -86,58 +106,20 @@ fun SettingsScreen(
             viewModel.setLastSettingsTab(idx)
         }
     }
-    var backupPassword by remember { mutableStateOf("") }
+    var isExpensesAuthLoading by remember { mutableStateOf(false) }
+    var isWealthAuthLoading by remember { mutableStateOf(false) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
-    var newMemberInput by remember { mutableStateOf("") }
-    var pendingRestoreSnapshotPath by remember { mutableStateOf<String?>(null) }
+    var showFiscalYearDialog by remember { mutableStateOf(false) }
+    var showProfilesAccountsDialog by remember { mutableStateOf(false) }
+    var showCategoriesDialog by remember { mutableStateOf(false) }
 
-    val exportBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
+    val exportExcelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
-            if (backupPassword.length < 4) {
-                viewModel.showMessage("Enter a backup password (min 4 chars) first.")
-            } else {
-                viewModel.exportEncryptedBackupToUri(uri, backupPassword)
-            }
-        }
-    }
-
-    val importBackupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            if (backupPassword.length < 4) {
-                viewModel.showMessage("Enter your backup password/PIN first to decrypt.")
-            } else {
-                viewModel.restoreEncryptedFromUri(uri, backupPassword)
-            }
-        }
-    }
-
-    val createSyncFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri ->
-        if (uri != null) {
-            if (backupPassword.length < 4) {
-                viewModel.showMessage("Enter an encryption password (4+ chars) first.")
-            } else {
-                viewModel.linkFreeCloudSyncFile(uri, "Free Cloud Sync (.dhanvault)", backupPassword)
-            }
-        }
-    }
-
-    val openSyncFileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            if (backupPassword.length < 4) {
-                viewModel.showMessage("Enter your sync encryption password (4+ chars) first.")
-            } else {
-                viewModel.linkFreeCloudSyncFile(uri, "Linked Cloud Sync File", backupPassword)
-            }
+            viewModel.exportFullExcelSheetToUri(uri)
         }
     }
 
@@ -156,102 +138,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(top = 10.dp, bottom = 96.dp)
     ) {
-        // Quick Settings Strip (Currency & App Lock — always 1-tap at top of Settings)
-        item {
-            val activeCurrency = FinanceCalculators.activeCurrencyOption(prefs.currencyCode)
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Quick Settings",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showCurrencyDialog = true }
-                            .padding(vertical = 4.dp)
-                            .testTag("quick_setting_currency_row"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Currency", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${activeCurrency.displayLabel} (${activeCurrency.symbol})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = { showCurrencyDialog = true },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text("${activeCurrency.symbol} ${activeCurrency.code}")
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(FinanceCalculators.supportedCurrencies.take(6)) { opt ->
-                            FilterChip(
-                                selected = prefs.currencyCode.equals(opt.code, ignoreCase = true),
-                                onClick = { viewModel.setCurrencyCode(opt.code) },
-                                label = { Text("${opt.symbol} ${opt.code}", style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { activeTab = SettingsTab.SECURITY }
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Biometric Dashboard Lock", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (prefs.isDashboardAuthRequired) {
-                                    "Active • ${biometricCapability.statusLabel}"
-                                } else {
-                                    "Off • Tap to enable biometric protection"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = prefs.isBiometricGateEnabled,
-                            onCheckedChange = { want ->
-                                if (want) {
-                                    viewModel.setBiometricEnabled(true)
-                                } else {
-                                    onConfirmWithBiometric("Verify your identity to disable Biometric Dashboard Lock") {
-                                        viewModel.setBiometricEnabled(false)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.testTag("quick_biometric_lock_switch")
-                        )
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingSwitchRow(
-                        title = "Quick Controls",
-                        subtitle = "Enable or disable the top-right Quick Controls drawer",
-                        checked = prefs.enableQuickTools,
-                        onCheckedChange = { viewModel.setModuleToggle("quick_tools", it) }
-                    )
-                }
-            }
-        }
-
-        // Clean Tab Bar inside Settings
+        // Clean Tab Bar inside Settings (Quick Settings is now Tab 0; Backup & Export stays Tab 1)
         item {
             CleanTabStrip(
                 tabs = SettingsTab.entries.map { it.label },
@@ -262,6 +149,119 @@ fun SettingsScreen(
         }
 
         when (activeTab) {
+            SettingsTab.QUICK_SETTINGS -> {
+                item {
+                    val activeCurrency = FinanceCalculators.activeCurrencyOption(prefs.currencyCode)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                "Quick Settings",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showCurrencyDialog = true }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("quick_setting_currency_row"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Currency", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${activeCurrency.displayLabel} (${activeCurrency.symbol})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { showCurrencyDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text("${activeCurrency.symbol} ${activeCurrency.code}")
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(FinanceCalculators.supportedCurrencies.take(6)) { opt ->
+                                    FilterChip(
+                                        selected = prefs.currencyCode.equals(opt.code, ignoreCase = true),
+                                        onClick = { viewModel.setCurrencyCode(opt.code) },
+                                        label = { Text("${opt.symbol} ${opt.code}", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activeTab = SettingsTab.SECURITY }
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Biometric Dashboard Lock", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (prefs.isDashboardAuthRequired) {
+                                            "Active • ${biometricCapability.statusLabel}"
+                                        } else {
+                                            "Off • Tap to enable biometric protection"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = prefs.isBiometricGateEnabled,
+                                    onCheckedChange = { want ->
+                                        if (want) {
+                                            viewModel.setBiometricEnabled(true)
+                                        } else {
+                                            onConfirmWithBiometric("Verify your identity to disable Biometric Dashboard Lock") {
+                                                viewModel.setBiometricEnabled(false)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("quick_biometric_lock_switch")
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SettingSwitchRow(
+                                title = "Quick Controls",
+                                subtitle = "Enable or disable the top-right Quick Controls drawer",
+                                checked = prefs.enableQuickTools,
+                                onCheckedChange = { viewModel.setModuleToggle("quick_tools", it) }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SettingSwitchRow(
+                                title = "Auto-Fetch Expenses Backup",
+                                subtitle = "Automatically sync & fetch latest expense edits from your Expenses Google Account",
+                                checked = prefs.autoFetchExpensesSync,
+                                onCheckedChange = { enabled ->
+                                    viewModel.setAutoFetchExpensesSync(enabled)
+                                    if (enabled) liveSyncViewModel?.syncExpensesNow()
+                                }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            SettingSwitchRow(
+                                title = "Quick Privacy Hide Mode",
+                                subtitle = "Mask all amounts as ${FinanceCalculators.activeCurrencySymbol} ••••• across the app",
+                                checked = prefs.isPrivacyMasked,
+                                onCheckedChange = { viewModel.togglePrivacyMode() }
+                            )
+                        }
+                    }
+                }
+            }
+
             SettingsTab.APPEARANCE -> {
                 // Font Family Selector (Inter, Roboto, Open Sans, DM Sans, Lato)
                 item {
@@ -334,291 +334,153 @@ fun SettingsScreen(
             }
 
             SettingsTab.BACKUP -> {
+                // 1. Two Separate Google Account Logins (Account #1 Expenses + Account #2 Wealth/Salary/Policies) & Save as Excel
                 item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.EnhancedEncryption, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Column {
-                                    Text("AES-256 Encrypted Backup & Drive Sync", style = MaterialTheme.typography.titleMedium)
-                                    Text("Encrypts database + receipts + salary slips + policies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-
-                            if (prefs.lastBackupMillis > 0L) {
-                                val fmt = SimpleDateFormat("dd-MM-yyyy hh:mm a", Locale.US)
-                                StatusPill(
-                                    text = "Last Backup: ${fmt.format(Date(prefs.lastBackupMillis))} (${prefs.lastBackupSizeBytes / 1024} KB)",
-                                    color = GainGreen
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = backupPassword,
-                                onValueChange = { backupPassword = it },
-                                label = { Text("Backup Encryption Password / PIN (min 4 chars)") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("backup_password_input")
+                    CloudBackupAndExcelCard(
+                        prefs = prefs,
+                        expensesUser = expensesUser,
+                        wealthUser = wealthUser,
+                        liveSyncState = liveSyncState,
+                        wealthCloudState = wealthCloudState,
+                        isExpensesAuthLoading = isExpensesAuthLoading,
+                        isWealthAuthLoading = isWealthAuthLoading,
+                        onChooseOrSwitchExpensesAccount = {
+                            isExpensesAuthLoading = true
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    isExpensesAuthLoading = false
+                                    expensesAuth.currentUser?.email?.let { email ->
+                                        viewModel.setFamilyExpenseEmail(email)
+                                    }
+                                    viewModel.showMessage("Expenses Google Account signed in (Account #1).")
+                                },
+                                onAuthError = { err ->
+                                    isExpensesAuthLoading = false
+                                    viewModel.showMessage(err)
+                                },
+                                scope = authScope,
+                                onAuthCancelled = { isExpensesAuthLoading = false },
+                                targetAuth = expensesAuth
                             )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        if (backupPassword.length < 4) {
-                                            viewModel.showMessage("Enter an encryption password (4+ chars) first.")
-                                        } else {
-                                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                            runCatching {
-                                                exportBackupLauncher.launch("WealthManager_AES256_$stamp.dhanvault")
-                                            }.onFailure { viewModel.showMessage("File export picker unavailable.") }
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).testTag("drive_backup_btn"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Drive / File", maxLines = 1)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (backupPassword.length < 4) {
-                                            viewModel.showMessage("Enter an encryption password (4+ chars) first.")
-                                        } else {
-                                            viewModel.createLocalEncryptedSnapshot(backupPassword)
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).testTag("local_snapshot_btn"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Local Snap", maxLines = 1)
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    if (backupPassword.length < 4) {
-                                        viewModel.showMessage("Enter the password used to encrypt the backup first.")
-                                    } else {
-                                        runCatching {
-                                            importBackupLauncher.launch(arrayOf("*/*"))
-                                        }.onFailure { viewModel.showMessage("File picker unavailable.") }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag("restore_drive_btn"),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Restore Encrypted Backup from Drive / Files")
-                            }
-
-                            if (snapshots.isNotEmpty()) {
-                                HorizontalDivider()
-                                Text("Local Rollback Snapshots (Last 5 Auto-Retained)", style = MaterialTheme.typography.labelMedium)
-                                snapshots.forEach { snap ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(snap.fileName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                                            Text("${snap.sizeBytes / 1024} KB • AES-256-GCM", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Row {
-                                            TextButton(onClick = { pendingRestoreSnapshotPath = snap.filePath }) { Text("Restore") }
-                                            IconButton(onClick = { viewModel.deleteLocalSnapshot(snap.filePath) }) {
-                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete snapshot", tint = LossRed)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 100% Free Encrypted Cloud-File Sync (Drive / OneDrive / Syncthing — Zero Server/Firestore Cost)
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("100% Free Encrypted Cloud-File Sync", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Sync across devices for free using a single AES-256 file in your Google Drive, OneDrive, or Syncthing folder — zero cloud database fees.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (prefs.linkedSyncUri.isNotBlank()) {
-                                val syncFmt = SimpleDateFormat("dd-MM-yyyy hh:mm a", Locale.US)
-                                StatusPill(
-                                    text = buildString {
-                                        append("Linked: ${prefs.linkedSyncLabel.ifBlank { "Sync File" }}")
-                                        if (prefs.lastCloudSyncMillis > 0L) {
-                                            append(" • ${syncFmt.format(Date(prefs.lastCloudSyncMillis))}")
-                                        }
-                                    },
-                                    color = GainGreen
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { viewModel.pushFreeCloudSyncNow(backupPassword) },
-                                        modifier = Modifier.weight(1f).testTag("free_sync_push_btn"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Push Sync", maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            onConfirmSensitiveAction("Verify identity before pulling & replacing local data from sync file") {
-                                                viewModel.pullFreeCloudSyncNow(backupPassword)
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f).testTag("free_sync_pull_btn"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Pull Sync", maxLines = 1)
-                                    }
-                                }
-                                TextButton(
-                                    onClick = {
-                                        onConfirmSensitiveAction("Verify identity to unlink your cloud sync file") {
-                                            viewModel.unlinkFreeCloudSyncFile()
-                                        }
-                                    },
-                                    modifier = Modifier.align(Alignment.End).testTag("free_sync_unlink_btn")
-                                ) {
-                                    Text("Unlink Sync File", color = LossRed)
-                                }
+                        },
+                        onSignOutExpensesAccount = {
+                            signOutGoogle(
+                                credentialManager = credentialManager,
+                                scope = authScope,
+                                onBeforeSignOut = { liveSyncViewModel?.detachListenersForSignOut() },
+                                onSignOutComplete = { viewModel.showMessage("Signed out of Expenses Google Account.") },
+                                targetAuth = expensesAuth
+                            )
+                        },
+                        onToggleExpensesAutoFetch = { enabled ->
+                            viewModel.setAutoFetchExpensesSync(enabled)
+                            if (enabled) liveSyncViewModel?.syncExpensesNow()
+                        },
+                        onExpensesSyncNow = {
+                            liveSyncViewModel?.syncExpensesNow()
+                                ?: viewModel.showMessage("Sign in to Account #1 (Expenses) above first.")
+                        },
+                        onChooseOrSwitchWealthAccount = {
+                            if (prefs.isFamilyMemberRestrictedMode) {
+                                viewModel.showMessage("Wealth, Salary & Policies login is locked in Family Member Mode.")
                             } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            if (backupPassword.length < 4) {
-                                                viewModel.showMessage("Enter an encryption password (4+ chars) above first.")
-                                            } else {
-                                                runCatching {
-                                                    createSyncFileLauncher.launch("DhanVault_FreeSync.dhanvault")
-                                                }.onFailure { viewModel.showMessage("Storage picker unavailable.") }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f).testTag("free_sync_create_btn"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.AddToDrive, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Create Sync File", maxLines = 1)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (backupPassword.length < 4) {
-                                                viewModel.showMessage("Enter your encryption password (4+ chars) above first.")
-                                            } else {
-                                                runCatching {
-                                                    openSyncFileLauncher.launch(arrayOf("*/*"))
-                                                }.onFailure { viewModel.showMessage("File picker unavailable.") }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f).testTag("free_sync_link_existing_btn"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Link Existing", maxLines = 1)
-                                    }
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.prepareShareSyncIntent(backupPassword) { shareIntent ->
-                                        runCatching {
-                                            context.startActivity(Intent.createChooser(shareIntent, "Share Encrypted Sync File"))
-                                        }.onFailure {
-                                            viewModel.showMessage("No share target available on this device.")
+                                isWealthAuthLoading = true
+                                onGoogleSignInClicked(
+                                    context = context,
+                                    credentialManager = credentialManager,
+                                    onAuthSuccess = {
+                                        isWealthAuthLoading = false
+                                        wealthAuth.currentUser?.email?.let { email ->
+                                            viewModel.setWealthOwnerEmail(email)
                                         }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag("share_encrypted_sync_btn"),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Share Encrypted Sync File to Another Phone")
-                            }
-                        }
-                    }
-                }
-
-                // Auto-Scheduled Local AES-256 Backups
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Column {
-                                    Text("Auto-Scheduled Local AES-256 Backups", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Automatically saves encrypted local rollback snapshots using Android Keystore.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            val scheduleOptions = listOf(0 to "Off", 1 to "Daily", 7 to "Weekly")
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                scheduleOptions.forEach { (days, label) ->
-                                    FilterChip(
-                                        selected = prefs.autoBackupIntervalDays == days,
-                                        onClick = {
-                                            viewModel.configureAutoBackupSchedule(
-                                                intervalDays = days,
-                                                password = backupPassword.takeIf { it.length >= 4 }
-                                            )
-                                        },
-                                        label = { Text(label) },
-                                        modifier = Modifier.testTag("auto_backup_${label.lowercase()}")
-                                    )
-                                }
-                            }
-                            if (prefs.autoBackupIntervalDays > 0) {
-                                Text(
-                                    text = "Active • Auto-saves every ${if (prefs.autoBackupIntervalDays == 1) "day" else "${prefs.autoBackupIntervalDays} days"} (enter password above once to initialize Keystore).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = GainGreen
+                                        viewModel.showMessage("Wealth, Salary & Policies Google Account signed in (Account #2).")
+                                    },
+                                    onAuthError = { err ->
+                                        isWealthAuthLoading = false
+                                        viewModel.showMessage(err)
+                                    },
+                                    scope = authScope,
+                                    onAuthCancelled = { isWealthAuthLoading = false },
+                                    targetAuth = wealthAuth
                                 )
                             }
+                        },
+                        onSignOutWealthAccount = {
+                            signOutGoogle(
+                                credentialManager = credentialManager,
+                                scope = authScope,
+                                onBeforeSignOut = { wealthCloudViewModel?.detachListenersForSignOut() },
+                                onSignOutComplete = { viewModel.showMessage("Signed out of Wealth, Salary & Policies Account.") },
+                                targetAuth = wealthAuth
+                            )
+                        },
+                        onToggleAutoFetch = { enabled -> viewModel.setAutoFetchCloudBackup(enabled) },
+                        onCloudBackupNow = {
+                            wealthCloudViewModel?.backupWealthToCloudNow()
+                                ?: viewModel.showMessage("Sign in to Account #2 (Wealth, Salary & Policies) above first.")
+                        },
+                        onCloudRestoreLatestNow = {
+                            if (prefs.isFamilyMemberRestrictedMode) {
+                                viewModel.showMessage("Restore is locked in Family Member Mode.")
+                            } else {
+                                onConfirmSensitiveAction("Verify identity before fetching & restoring Wealth, Salary & Policy backup") {
+                                    wealthCloudViewModel?.restoreLatestWealthFromCloudNow()
+                                        ?: viewModel.showMessage("Sign in to Account #2 (Wealth, Salary & Policies) above first.")
+                                }
+                            }
+                        },
+                        onSaveAsExcel = {
+                            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                            runCatching {
+                                exportExcelLauncher.launch("WealthManager_Excel_$stamp.csv")
+                            }.onFailure { viewModel.showMessage("File export picker unavailable.") }
                         }
-                    }
+                    )
                 }
+            }
+
+            SettingsTab.DATA_MANAGEMENT -> {
+                dataManagementTabItems(
+                    prefs = prefs,
+                    accountsCount = rawAccountsCount.size,
+                    customCategoriesCount = customCategoryConfigs.size,
+                    onToggleCarryForward = { viewModel.setCarryForwardBalanceEnabled(it) },
+                    onRecalculateCarryForward = { viewModel.recalculateCarryForward() },
+                    onToggleUseFiscalYear = { viewModel.setUseFiscalYearByDefault(it) },
+                    onOpenFiscalYearDialog = { showFiscalYearDialog = true },
+                    onOpenProfilesAndAccountsDialog = { showProfilesAccountsDialog = true },
+                    onOpenCategoriesDialog = { showCategoriesDialog = true },
+                    onToggleFamilyMemberRestricted = { wantRestricted ->
+                        if (wantRestricted) {
+                            if (wealthUser != null) {
+                                signOutGoogle(
+                                    credentialManager = credentialManager,
+                                    scope = authScope,
+                                    onBeforeSignOut = { wealthCloudViewModel?.detachListenersForSignOut() },
+                                    targetAuth = wealthAuth
+                                )
+                            }
+                            viewModel.setFamilyMemberRestrictedMode(true)
+                        } else {
+                            onConfirmWithBiometric("Verify Wealth Owner identity to unlock Reset & Wealth permissions") {
+                                viewModel.setFamilyMemberRestrictedMode(false)
+                            }
+                        }
+                    },
+                    onSetupFamilyMemberPhone = {
+                        if (wealthUser != null) {
+                            signOutGoogle(
+                                credentialManager = credentialManager,
+                                scope = authScope,
+                                onBeforeSignOut = { wealthCloudViewModel?.detachListenersForSignOut() },
+                                targetAuth = wealthAuth
+                            )
+                        }
+                        viewModel.setFamilyMemberRestrictedMode(enabled = true, alsoExpensesOnly = true)
+                    }
+                )
             }
 
             SettingsTab.SECURITY -> {
@@ -649,9 +511,9 @@ fun SettingsScreen(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.testTag("settings_add_family_member_btn")
                                 ) {
-                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.ManageAccounts, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Add Member", style = MaterialTheme.typography.labelSmall)
+                                    Text("Manage Members", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                             val allFamilyMembers = remember(prefs.customFamilyMembersCsv) {
@@ -941,12 +803,14 @@ fun SettingsScreen(
                                 viewModel.setModuleToggle("calculators", it)
                             }
 
-                            OutlinedButton(
-                                onClick = { viewModel.clearSuggestionHistory() },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("Clear Past-Expense Suggestion History")
+                            if (!prefs.isFamilyMemberRestrictedMode) {
+                                OutlinedButton(
+                                    onClick = { viewModel.clearSuggestionHistory() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Clear Past-Expense Suggestion History")
+                                }
                             }
                         }
                     }
@@ -966,56 +830,18 @@ fun SettingsScreen(
         )
     }
 
-    pendingRestoreSnapshotPath?.let { path ->
-        var restorePwd by remember { mutableStateOf(backupPassword) }
-        FullBoxThemedDialog(
-            title = "Decrypt & Restore Snapshot",
-            subtitle = "Enter the encryption password used when creating this AES-256 snapshot",
-            onDismiss = { pendingRestoreSnapshotPath = null },
-            confirmLabel = "Decrypt & Restore",
-            onConfirm = {
-                viewModel.restoreFromLocalSnapshot(path, restorePwd)
-                pendingRestoreSnapshotPath = null
-            }
-        ) {
-            OutlinedTextField(
-                value = restorePwd,
-                onValueChange = { restorePwd = it },
-                label = { Text("Backup Password / PIN") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
-
     if (showAddMemberDialog) {
-        FullBoxThemedDialog(
-            title = "Add Family Member",
-            subtitle = "Add Husband, Wife, Child, Parent, or any custom name for tracking expenses and accounts",
-            onDismiss = {
-                showAddMemberDialog = false
-                newMemberInput = ""
-            },
-            confirmLabel = "Add Member",
-            onConfirm = {
-                val cleaned = FinanceCalculators.capitalizeAfterSpaces(newMemberInput).trim()
-                if (cleaned.isNotBlank()) {
-                    viewModel.addCustomFamilyMember(cleaned)
-                    newMemberInput = ""
-                    showAddMemberDialog = false
-                }
-            }
-        ) {
-            OutlinedTextField(
-                value = newMemberInput,
-                onValueChange = { newMemberInput = FinanceCalculators.capitalizeAfterSpaces(it) },
-                label = { Text("Member Name (e.g. Wife, Husband, Son)") },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("settings_new_member_input")
-            )
+        val managedMembers = remember(prefs.customFamilyMembersCsv) {
+            FinanceCalculators.parseFamilyMembers(prefs.customFamilyMembersCsv, includeAll = false)
         }
+        FamilyMembersManagerDialog(
+            members = managedMembers,
+            transactions = rawTxCount,
+            onAddMember = { viewModel.addCustomFamilyMember(it) },
+            onRenameMember = { oldName, newName -> viewModel.renameCustomFamilyMember(oldName, newName) },
+            onDeleteMember = { viewModel.deleteCustomFamilyMember(it) },
+            onDismiss = { showAddMemberDialog = false }
+        )
     }
 
     if (showCurrencyDialog) {
@@ -1055,6 +881,37 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showFiscalYearDialog) {
+        FiscalYearPickerDialog(
+            isAprMar = prefs.isFiscalYearAprMar,
+            onSelectAprMar = { viewModel.setFiscalYearMode(it) },
+            onDismiss = { showFiscalYearDialog = false }
+        )
+    }
+
+    if (showProfilesAccountsDialog) {
+        ProfilesAndAccountsQuickDialog(
+            prefs = prefs,
+            accountsCount = rawAccountsCount.size,
+            onSelectProfile = { viewModel.setActiveProfile(it) },
+            onSelectDeviceMember = { viewModel.setDeviceExpenseMemberLabel(it) },
+            onOpenWealthAccounts = onNavigateToWealth,
+            onManageFamilyMembers = {
+                showProfilesAccountsDialog = false
+                showAddMemberDialog = true
+            },
+            onDismiss = { showProfilesAccountsDialog = false }
+        )
+    }
+
+    if (showCategoriesDialog) {
+        SettingsCategoriesManagerDialog(
+            customCategoryConfigs = customCategoryConfigs,
+            viewModel = viewModel,
+            onDismiss = { showCategoriesDialog = false }
+        )
     }
 }
 

@@ -141,7 +141,7 @@ object FreeCloudSyncManager {
             val dir = File(context.cacheDir, "sync_share").apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            val outFile = File(dir, "WealthManager_Sync_$stamp.dhanvault")
+            val outFile = File(dir, "WealthManager_Sync_$stamp.wealthmanager")
             val encrypted = VaultCryptoManager.createEncryptedPayload(context, db, password)
             outFile.writeBytes(encrypted)
 

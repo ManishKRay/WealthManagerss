@@ -51,3 +51,18 @@ data class SharedHouseholdExpense(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class WealthCloudBackupDoc(
+    @DocumentId val id: String = "",
+    val ownerUid: String = "",
+    val backupVersion: Int = 1,
+    val sizeBytes: Long = 0L,
+    val recordCount: Int = 0,
+    val deviceLabel: String = "Android Phone",
+    val encryptedPayload: String = "",
+    val updatedAtMillis: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
