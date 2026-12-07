@@ -53,8 +53,7 @@ import com.example.ui.components.FullBoxThemedDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.DhanVaultViewModel
-import com.example.ui.viewmodel.FamilyLiveSyncViewModel
-import com.google.firebase.auth.FirebaseUser
+import com.example.ui.viewmodel.GoogleDriveSyncViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -76,8 +75,7 @@ fun ExpensesScreen(
     viewModel: DhanVaultViewModel,
     onOpenFullAddDialog: () -> Unit,
     isQuickAccessOnly: Boolean = false,
-    firebaseUser: FirebaseUser? = null,
-    liveSyncViewModel: FamilyLiveSyncViewModel? = null
+    driveSyncViewModel: GoogleDriveSyncViewModel? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -624,23 +622,22 @@ fun ExpensesScreen(
                             )
                         }
                         item {
-                            val liveState = liveSyncViewModel?.uiState?.collectAsStateWithLifecycle()?.value
-                            val isLiveConnected = liveState?.activeHousehold != null
+                            val isDriveLinked = prefs.familyExpenseEmail.contains("@")
                             AssistChip(
                                 onClick = { showFamilySyncDialog = true },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = if (isLiveConnected) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                                        imageVector = Icons.Rounded.AddToDrive,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
-                                        tint = if (isLiveConnected) GainGreen else MaterialTheme.colorScheme.primary
+                                        tint = if (isDriveLinked) GainGreen else MaterialTheme.colorScheme.primary
                                     )
                                 },
                                 label = {
                                     Text(
-                                        text = if (isLiveConnected) "Live Sync • ON" else "Live Sync",
+                                        text = if (isDriveLinked) "Drive Sync • ON" else "Drive Sync",
                                         maxLines = 1,
-                                        color = if (isLiveConnected) GainGreen else MaterialTheme.colorScheme.onSurface
+                                        color = if (isDriveLinked) GainGreen else MaterialTheme.colorScheme.onSurface
                                     )
                                 },
                                 modifier = Modifier.testTag("exp_family_sync_chip")
@@ -1851,31 +1848,24 @@ fun ExpensesScreen(
         )
     }
 
-    if (showFamilySyncDialog) {
-        val savedPwd = remember(showFamilySyncDialog) { viewModel.getSavedBackupPassword() }
+    if (showFamilySyncDialog && driveSyncViewModel != null) {
         FamilyExpenseSyncDialog(
-            firebaseUser = firebaseUser,
-            liveSyncViewModel = liveSyncViewModel,
+            driveSyncViewModel = driveSyncViewModel,
+            expensesDriveEmail = prefs.familyExpenseEmail,
+            autoFetchEnabled = prefs.autoFetchExpensesSync,
             memberOptions = entryMemberOptions,
             defaultMember = prefs.deviceExpenseMemberLabel.takeIf { it.isNotBlank() && it != "All" } ?: quickMember,
-            designatedFamilyEmail = prefs.familyExpenseEmail,
-            savedBackupPassword = savedPwd,
             isFamilyMemberRestricted = prefs.isFamilyMemberRestrictedMode,
-            onDesignateFamilyEmail = { email -> viewModel.setFamilyExpenseEmail(email) },
-            onExportToUri = { uri, sender, pin ->
-                viewModel.exportFamilySyncPackToUri(uri, sender, pin)
-            },
-            onPrepareAndShare = { sender, pin, onReady ->
-                viewModel.prepareAndShareFamilySyncPack(sender, pin, onReady)
-            },
-            onMergeFromUri = { uri, pin ->
-                viewModel.mergeFamilySyncPackFromUri(uri, pin)
+            onToggleAutoFetch = { enabled ->
+                viewModel.setAutoFetchExpensesSync(enabled)
+                if (enabled && prefs.familyExpenseEmail.contains("@")) {
+                    driveSyncViewModel.syncExpensesDriveNow(allowConsentUi = true)
+                }
             },
             onSelectLocalPhoneMember = { m ->
                 quickMember = m
                 viewModel.setDeviceExpenseMemberLabel(m)
             },
-            onMessage = { viewModel.showMessage(it) },
             onDismiss = { showFamilySyncDialog = false }
         )
     }

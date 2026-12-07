@@ -1,9 +1,13 @@
 package com.example
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -36,23 +40,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.cloud.FamilyLiveSyncRepository
-import com.example.data.cloud.attemptAutoSignIn
-import com.example.data.cloud.authStateFlow
-import com.example.data.cloud.getExpensesFirebaseAuth
-import com.example.data.cloud.getExpensesFirestore
-import com.example.data.cloud.getWealthFirebaseAuth
-import com.example.data.cloud.getWealthFirestore
-import com.example.data.local.AppDatabase
 import com.example.data.preferences.AppFontOption
 import com.example.data.preferences.ThemeMode
 import com.example.data.security.BiometricAuthHelper
@@ -63,10 +55,7 @@ import com.example.ui.components.CreatorAttributionFooter
 import com.example.ui.screens.*
 import com.example.ui.theme.DhanVaultTheme
 import com.example.ui.viewmodel.DhanVaultViewModel
-import com.example.ui.viewmodel.FamilyLiveSyncViewModel
-import com.example.ui.viewmodel.WealthCloudVaultViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
+import com.example.ui.viewmodel.GoogleDriveSyncViewModel
 import kotlinx.coroutines.launch
 
 private enum class MainTab(
@@ -129,145 +118,68 @@ fun DhanVaultApp(
     val statusMsg by viewModel.statusMessage.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Dual Simultaneous Firebase Auth Sessions:
-    //  1) expensesAuth (Default FirebaseApp) -> Account #1: Expenses & Family Multi-Device Live Sync
-    //  2) wealthAuth (Secondary FirebaseApp) -> Account #2: Private Wealth, Salary, Policies, Banks & Assets
-    val expensesAuth = remember { getExpensesFirebaseAuth() }
-    val wealthAuth = remember(activity) { getWealthFirebaseAuth(activity) }
-    val firebaseUser by expensesAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = expensesAuth.currentUser)
-    val wealthUser by wealthAuth.authStateFlow().collectAsStateWithLifecycle(initialValue = wealthAuth.currentUser)
-    val credentialManager = remember(activity) { CredentialManager.create(activity) }
-    val authScope = rememberCoroutineScope()
+    // Dual-Account Google Drive Backup & Restore ViewModel:
+    //  1) Account #1 -> Expenses & Family multi-phone Google Drive sync (WealthManager_Backup)
+    //  2) Account #2 -> Separate Private Wealth, Salary & Policies Google Drive backup
+    val driveSyncViewModel: GoogleDriveSyncViewModel = viewModel()
+    val driveSyncUi by driveSyncViewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) {
-        if (expensesAuth.currentUser == null && wealthAuth.currentUser == null) {
-            attemptAutoSignIn(
-                context = activity,
-                credentialManager = credentialManager,
-                onAuthSuccess = {},
-                onUnauthenticated = {},
-                scope = authScope,
-                targetAuth = expensesAuth
-            )
+    // Centralized Google Drive OAuth consent launcher (works from Settings, Expenses & Top Bar)
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        driveSyncViewModel.onConsentActivityResult(
+            resultOk = result.resultCode == Activity.RESULT_OK,
+            data = result.data
+        )
+    }
+
+    LaunchedEffect(driveSyncUi.pendingConsentIntentSender) {
+        val sender = driveSyncUi.pendingConsentIntentSender ?: return@LaunchedEffect
+        driveSyncViewModel.consumePendingConsentIntent()
+        runCatching {
+            driveConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }.onFailure { err ->
+            viewModel.showMessage("Could not open Google Drive consent prompt: ${err.localizedMessage ?: "try again"}")
         }
     }
 
-    // Account #1 ViewModel: Auth-gated live Firestore Expenses & Family sync (keyed by expenses uid)
-    var activeLiveSyncVm by remember { mutableStateOf<FamilyLiveSyncViewModel?>(null) }
-    val signedInUser = firebaseUser
-    if (signedInUser != null) {
-        key("exp_${signedInUser.uid}") {
-            val scopedLiveVm: FamilyLiveSyncViewModel = viewModel(
-                key = "exp_${signedInUser.uid}",
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val firestore = getExpensesFirestore(app)
-                        FamilyLiveSyncViewModel(
-                            appContext = app,
-                            repo = FamilyLiveSyncRepository(firestore, getExpensesFirebaseAuth()),
-                            localDb = AppDatabase.getInstance(app),
-                            currentUserId = signedInUser.uid,
-                            currentUserEmail = signedInUser.email.orEmpty(),
-                            initialDisplayName = signedInUser.displayName ?: "Family Member",
-                            getLocalDeviceMemberLabel = {
-                                viewModel.preferences.value.deviceExpenseMemberLabel
-                                    .takeIf { it.isNotBlank() && it != "All" }
-                                    ?: viewModel.preferences.value.activeFamilyMember.takeIf { it != "All" }
-                                    ?: "Self"
-                            },
-                            getWealthOwnerEmail = { viewModel.preferences.value.wealthOwnerEmail },
-                            getFamilyExpenseEmail = { viewModel.preferences.value.familyExpenseEmail },
-                            isAutoFetchCloudEnabled = { viewModel.preferences.value.autoFetchCloudBackup },
-                            isAutoFetchExpensesEnabled = { viewModel.preferences.value.autoFetchExpensesSync },
-                            isFamilyMemberRestricted = { viewModel.preferences.value.isFamilyMemberRestrictedMode },
-                            getLastCloudBackupMillis = { viewModel.preferences.value.lastCloudBackupMillis },
-                            onCloudBackupMetadataSynced = { updatedMs, sizeBytes, email ->
-                                viewModel.recordCloudBackupMetadata(updatedMs, sizeBytes, email)
-                            },
-                            onMemberDiscovered = { member -> viewModel.addCustomFamilyMember(member) },
-                            onStatusNotice = { msg -> viewModel.showMessage(msg) },
-                            onWidgetRefresh = { com.example.widget.QuickExpenseWidgetProvider.refreshAll(app) }
-                        )
-                    }
-                }
-            )
-            DisposableEffect(scopedLiveVm) {
-                activeLiveSyncVm = scopedLiveVm
-                viewModel.onLiveSyncTransactionSaved = { tx -> scopedLiveVm.pushLocalTransaction(tx) }
-                viewModel.onLiveSyncTransactionDeleted = { tx -> scopedLiveVm.pushLocalDelete(tx) }
-                onDispose {
-                    viewModel.onLiveSyncTransactionSaved = null
-                    viewModel.onLiveSyncTransactionDeleted = null
-                    if (activeLiveSyncVm === scopedLiveVm) {
-                        activeLiveSyncVm = null
-                    }
-                }
-            }
+    DisposableEffect(driveSyncViewModel, viewModel) {
+        driveSyncViewModel.getExpensesDriveEmail = { viewModel.preferences.value.familyExpenseEmail }
+        driveSyncViewModel.getWealthDriveEmail = { viewModel.preferences.value.wealthOwnerEmail }
+        driveSyncViewModel.getFamilyMembersList = {
+            FinanceCalculators.parseFamilyMembers(viewModel.preferences.value.customFamilyMembersCsv, includeAll = false)
         }
-    } else {
-        DisposableEffect(Unit) {
-            activeLiveSyncVm = null
+        driveSyncViewModel.getDeviceMemberLabel = {
+            viewModel.preferences.value.deviceExpenseMemberLabel
+                .takeIf { it.isNotBlank() && it != "All" }
+                ?: viewModel.preferences.value.activeFamilyMember.takeIf { it != "All" }
+                ?: "Self"
+        }
+        driveSyncViewModel.isAutoFetchExpensesEnabled = { viewModel.preferences.value.autoFetchExpensesSync }
+        driveSyncViewModel.isAutoFetchWealthEnabled = { viewModel.preferences.value.autoFetchCloudBackup }
+        driveSyncViewModel.isFamilyMemberRestricted = { viewModel.preferences.value.isFamilyMemberRestrictedMode }
+        driveSyncViewModel.getLastWealthBackupMillis = { viewModel.preferences.value.lastCloudBackupMillis }
+        driveSyncViewModel.onSaveExpensesDriveEmail = { email -> viewModel.setFamilyExpenseEmail(email) }
+        driveSyncViewModel.onSaveWealthDriveEmail = { email -> viewModel.setWealthOwnerEmail(email) }
+        driveSyncViewModel.onRecordWealthBackupMetadata = { updatedMs, sizeBytes, email ->
+            viewModel.recordCloudBackupMetadata(updatedMs, sizeBytes, email)
+        }
+        driveSyncViewModel.onFamilyMemberDiscovered = { member -> viewModel.addCustomFamilyMember(member) }
+        driveSyncViewModel.onStatusNotice = { msg -> viewModel.showMessage(msg) }
+        driveSyncViewModel.onWidgetRefresh = {
+            com.example.widget.QuickExpenseWidgetProvider.refreshAll(activity.applicationContext)
+        }
+        viewModel.onLiveSyncTransactionSaved = { tx -> driveSyncViewModel.onLocalExpenseChanged(tx, deleted = false) }
+        viewModel.onLiveSyncTransactionDeleted = { tx -> driveSyncViewModel.onLocalExpenseChanged(tx, deleted = true) }
+        onDispose {
             viewModel.onLiveSyncTransactionSaved = null
             viewModel.onLiveSyncTransactionDeleted = null
-            onDispose {}
         }
     }
 
-    // Account #2 ViewModel: Auth-gated Private Wealth, Salary & Policies Cloud Vault (keyed by wealth uid)
-    var activeWealthCloudVm by remember { mutableStateOf<WealthCloudVaultViewModel?>(null) }
-    val signedInWealthUser = wealthUser
-    if (signedInWealthUser != null) {
-        key("wealth_${signedInWealthUser.uid}") {
-            val scopedWealthVm: WealthCloudVaultViewModel = viewModel(
-                key = "wealth_${signedInWealthUser.uid}",
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val wealthFirestore = getWealthFirestore(app)
-                        val wAuth = getWealthFirebaseAuth(app)
-                        WealthCloudVaultViewModel(
-                            appContext = app,
-                            repo = FamilyLiveSyncRepository(wealthFirestore, wAuth),
-                            localDb = AppDatabase.getInstance(app),
-                            wealthUserId = signedInWealthUser.uid,
-                            wealthUserEmail = signedInWealthUser.email.orEmpty(),
-                            isAutoFetchCloudEnabled = { viewModel.preferences.value.autoFetchCloudBackup },
-                            isFamilyMemberRestricted = { viewModel.preferences.value.isFamilyMemberRestrictedMode },
-                            getLastCloudBackupMillis = { viewModel.preferences.value.lastCloudBackupMillis },
-                            onCloudBackupMetadataSynced = { updatedMs, sizeBytes, email ->
-                                viewModel.recordCloudBackupMetadata(updatedMs, sizeBytes, email)
-                            },
-                            onStatusNotice = { msg -> viewModel.showMessage(msg) },
-                            onWidgetRefresh = { com.example.widget.QuickExpenseWidgetProvider.refreshAll(app) }
-                        )
-                    }
-                }
-            )
-            DisposableEffect(scopedWealthVm) {
-                activeWealthCloudVm = scopedWealthVm
-                onDispose {
-                    if (activeWealthCloudVm === scopedWealthVm) {
-                        activeWealthCloudVm = null
-                    }
-                }
-            }
-        }
-    } else {
-        DisposableEffect(Unit) {
-            activeWealthCloudVm = null
-            onDispose {}
-        }
-    }
-
-    val liveSyncUi = activeLiveSyncVm?.uiState?.collectAsStateWithLifecycle()?.value
-    val wealthCloudUi = activeWealthCloudVm?.uiState?.collectAsStateWithLifecycle()?.value
-    val isTopBarSyncBusy = liveSyncUi?.isBusy == true || wealthCloudUi?.isBusy == true
-    val isAnyCloudAccountLinked = firebaseUser != null || wealthUser != null
+    val isTopBarSyncBusy = driveSyncUi.isAnyBusy
+    val isAnyDriveAccountLinked = prefs.familyExpenseEmail.contains("@") || prefs.wealthOwnerEmail.contains("@")
 
     LaunchedEffect(quickExpenseLaunchSignal) {
         if (quickExpenseLaunchSignal > 0 && prefs.quickExpenseBypassEnabled && !isUnlocked) {
@@ -301,6 +213,7 @@ fun DhanVaultApp(
                         biometricErrorMessage = null
                         promptTriggerKey++
                     }
+                    driveSyncViewModel.checkAutoFetchOnForeground()
                 }
                 else -> Unit
             }
@@ -509,13 +422,13 @@ fun DhanVaultApp(
                                 }
                             },
                             actions = {
-                                if (activeLiveSyncVm != null) {
+                                if (prefs.familyExpenseEmail.contains("@")) {
                                     IconButton(
-                                        onClick = { activeLiveSyncVm?.syncExpensesNow() },
+                                        onClick = { driveSyncViewModel.syncExpensesDriveNow(allowConsentUi = true) },
                                         enabled = !isTopBarSyncBusy,
                                         modifier = Modifier.testTag("quick_expense_sync_btn")
                                     ) {
-                                        if (liveSyncUi?.isBusy == true) {
+                                        if (driveSyncUi.isExpensesBusy) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(18.dp),
                                                 strokeWidth = 2.dp
@@ -523,7 +436,7 @@ fun DhanVaultApp(
                                         } else {
                                             Icon(
                                                 imageVector = Icons.Rounded.Sync,
-                                                contentDescription = "Auto-sync expenses",
+                                                contentDescription = "Auto-sync expenses to Google Drive",
                                                 tint = MaterialTheme.colorScheme.primary
                                             )
                                         }
@@ -570,8 +483,7 @@ fun DhanVaultApp(
                                         viewModel.showMessage("Use quick expense bar or unlock full app for ledger tools.")
                                     },
                                     isQuickAccessOnly = true,
-                                    firebaseUser = firebaseUser,
-                                    liveSyncViewModel = activeLiveSyncVm
+                                    driveSyncViewModel = driveSyncViewModel
                                 )
                             }
                         }
@@ -783,15 +695,15 @@ fun DhanVaultApp(
                                                 }
                                                 IconButton(
                                                     onClick = {
-                                                        if (activeLiveSyncVm == null && activeWealthCloudVm == null) {
+                                                        val hasExp = prefs.familyExpenseEmail.contains("@")
+                                                        val hasWealth = prefs.wealthOwnerEmail.contains("@") && !prefs.isFamilyMemberRestrictedMode
+                                                        if (!hasExp && !hasWealth) {
                                                             settingsStartTab = 1
                                                             currentTab = MainTab.SETTINGS
-                                                            viewModel.showMessage("Sign in to your Expenses or Wealth Google Account to auto-sync.")
+                                                            viewModel.showMessage("Choose your Expenses or Wealth Google Drive account to auto-sync.")
                                                         } else {
-                                                            activeLiveSyncVm?.syncExpensesNow()
-                                                            if (activeWealthCloudVm != null && !prefs.isFamilyMemberRestrictedMode) {
-                                                                activeWealthCloudVm?.syncWealthNow()
-                                                            }
+                                                            if (hasExp) driveSyncViewModel.syncExpensesDriveNow(allowConsentUi = true)
+                                                            if (hasWealth) driveSyncViewModel.smartSyncWealthDriveNow(allowConsentUi = true)
                                                         }
                                                     },
                                                     enabled = !isTopBarSyncBusy,
@@ -807,8 +719,8 @@ fun DhanVaultApp(
                                                     } else {
                                                         Icon(
                                                             imageVector = Icons.Rounded.Sync,
-                                                            contentDescription = "Auto-sync expenses and vault",
-                                                            tint = if (isAnyCloudAccountLinked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                            contentDescription = "Auto-sync Google Drive backups",
+                                                            tint = if (isAnyDriveAccountLinked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                                             modifier = Modifier.size(20.dp)
                                                         )
                                                     }
@@ -957,8 +869,7 @@ fun DhanVaultApp(
                                                                 viewModel.showMessage("Use Quick Entry above to add expenses.")
                                                             }
                                                         },
-                                                        firebaseUser = firebaseUser,
-                                                        liveSyncViewModel = activeLiveSyncVm
+                                                        driveSyncViewModel = driveSyncViewModel
                                                     )
                                                     MainTab.WEALTH -> WealthScreen(
                                                         viewModel = viewModel,
@@ -971,11 +882,8 @@ fun DhanVaultApp(
                                                     )
                                                     MainTab.SETTINGS -> SettingsScreen(
                                                         viewModel = viewModel,
+                                                        driveSyncViewModel = driveSyncViewModel,
                                                         initialTabIndex = settingsStartTab,
-                                                        expensesUser = firebaseUser,
-                                                        wealthUser = wealthUser,
-                                                        liveSyncViewModel = activeLiveSyncVm,
-                                                        wealthCloudViewModel = activeWealthCloudVm,
                                                         biometricCapability = biometricCapability,
                                                         onConfirmWithBiometric = { reason, onConfirmed ->
                                                             if (biometricCapability.canAuthenticateWithSystem) {

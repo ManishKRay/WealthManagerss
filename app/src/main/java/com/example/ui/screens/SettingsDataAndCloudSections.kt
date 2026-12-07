@@ -28,52 +28,47 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.GainGreen
 import com.example.ui.theme.LossRed
 import com.example.ui.viewmodel.DhanVaultViewModel
-import com.example.ui.viewmodel.LiveSyncUiState
-import com.example.ui.viewmodel.WealthCloudUiState
-import com.google.firebase.auth.FirebaseUser
+import com.example.ui.viewmodel.GoogleDriveSyncUiState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Dual Independent Google Account Login & Cloud Sync Card:
- *  - Account #1: Dedicated Google login for Day-to-Day Expenses & Family Multi-Device Sync
- *  - Account #2: Separate private Google login for Wealth, Salary, Insurance Policies, Banks, Loans & Assets
- * Plus Last Cloud Backup, Auto-Fetch Latest Edit, and Save as Excel.
+ * Dual Independent Google Drive Backup & Restore Card:
+ *  - Account #1: Dedicated Google Drive for Day-to-Day Expenses & Family Multi-Phone Sync
+ *  - Account #2: Separate private Google Drive for Wealth, Salary, Insurance Policies, Banks, Loans & Assets
+ * Stores directly inside "WealthManager_Backup" folder in the user's Google Drive (not cloud server).
  */
 @Composable
 fun CloudBackupAndExcelCard(
     prefs: UserPreferences,
-    expensesUser: FirebaseUser?,
-    wealthUser: FirebaseUser?,
-    liveSyncState: LiveSyncUiState?,
-    wealthCloudState: WealthCloudUiState?,
-    isExpensesAuthLoading: Boolean,
-    isWealthAuthLoading: Boolean,
-    onChooseOrSwitchExpensesAccount: () -> Unit,
-    onSignOutExpensesAccount: () -> Unit,
+    driveState: GoogleDriveSyncUiState,
+    onChooseOrSwitchExpensesDrive: () -> Unit,
+    onDisconnectExpensesDrive: () -> Unit,
     onToggleExpensesAutoFetch: (Boolean) -> Unit,
-    onExpensesSyncNow: () -> Unit,
-    onChooseOrSwitchWealthAccount: () -> Unit,
-    onSignOutWealthAccount: () -> Unit,
-    onToggleAutoFetch: (Boolean) -> Unit,
-    onCloudBackupNow: () -> Unit,
-    onCloudRestoreLatestNow: () -> Unit,
+    onExpensesDriveSyncNow: () -> Unit,
+    onExpensesDriveRestoreNow: () -> Unit,
+    onChooseOrSwitchWealthDrive: () -> Unit,
+    onDisconnectWealthDrive: () -> Unit,
+    onToggleWealthAutoFetch: (Boolean) -> Unit,
+    onWealthDriveBackupNow: () -> Unit,
+    onWealthDriveRestoreNow: () -> Unit,
     onSaveAsExcel: () -> Unit
 ) {
-    val expensesEmail = expensesUser?.email.orEmpty().trim().lowercase(Locale.US)
-    val wealthEmail = wealthUser?.email.orEmpty().trim().lowercase(Locale.US)
-    val isSameEmailWarning = expensesEmail.isNotBlank() && wealthEmail.isNotBlank() && expensesEmail == wealthEmail
+    val expensesEmail = prefs.familyExpenseEmail.trim().lowercase(Locale.US)
+    val wealthEmail = prefs.wealthOwnerEmail.trim().lowercase(Locale.US)
+    val isExpensesLinked = expensesEmail.contains("@")
+    val isWealthLinked = wealthEmail.contains("@")
+    val isSameEmailWarning = isExpensesLinked && isWealthLinked && expensesEmail == wealthEmail
     val isRestricted = prefs.isFamilyMemberRestrictedMode
 
-    val cloudDoc = wealthCloudState?.latestCloudBackup
-    val displayMillis = cloudDoc?.updatedAtMillis?.takeIf { it > 0L } ?: prefs.lastCloudBackupMillis
-    val displaySizeBytes = cloudDoc?.sizeBytes?.takeIf { it > 0L } ?: prefs.lastCloudBackupSizeBytes
-    val isWealthBusy = wealthCloudState?.isBusy == true || isWealthAuthLoading
+    val wealthDisplayMillis = driveState.wealthLastBackupMillis.takeIf { it > 0L } ?: prefs.lastCloudBackupMillis
+    val wealthDisplaySize = driveState.wealthLastSizeBytes.takeIf { it > 0L } ?: prefs.lastCloudBackupSizeBytes
+    val fmt = remember { SimpleDateFormat("dd MMMM yyyy, hh:mm a", Locale.US) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // =========================================================================
-        // ACCOUNT #1: DEDICATED GOOGLE LOGIN FOR EXPENSES & FAMILY LIVE SYNC
+        // ACCOUNT #1: DEDICATED GOOGLE DRIVE FOR EXPENSES & FAMILY SYNC
         // =========================================================================
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -89,20 +84,20 @@ fun CloudBackupAndExcelCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "1. Expenses Google Account",
+                            text = "1. Expenses Google Drive",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Day-to-Day Expenses & shared Husband / Wife / Family live sync",
+                            text = "Day-to-Day Expenses & shared Family Google Drive backup (WealthManager_Backup)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     StatusPill(
-                        text = if (expensesUser != null) "Expenses Live" else "Not Linked",
-                        color = if (expensesUser != null) GainGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                        text = if (isExpensesLinked) "Drive Linked" else "Not Linked",
+                        color = if (isExpensesLinked) GainGreen else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -112,8 +107,8 @@ fun CloudBackupAndExcelCard(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = !isExpensesAuthLoading && !isRestricted) {
-                            onChooseOrSwitchExpensesAccount()
+                        .clickable(enabled = !driveState.isExpensesBusy && !isRestricted) {
+                            onChooseOrSwitchExpensesDrive()
                         }
                         .testTag("settings_expenses_google_account_row")
                 ) {
@@ -125,42 +120,60 @@ fun CloudBackupAndExcelCard(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Group,
-                            contentDescription = "Expenses Google account",
+                            imageVector = Icons.Rounded.AddToDrive,
+                            contentDescription = "Expenses Google Drive account",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(28.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Expenses & Family Gmail",
+                                text = "Google Drive Account (Expenses)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = if (expensesUser != null) {
-                                    expensesEmail.ifBlank { expensesUser.displayName ?: "Signed in" }
-                                } else {
-                                    "Tap to sign in with Google for Expenses"
-                                },
+                                text = if (isExpensesLinked) expensesEmail else "Tap to choose Google account for Drive backup",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (isExpensesAuthLoading) {
+                        if (driveState.isExpensesBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else if (!isRestricted) {
                             FilledTonalButton(
-                                onClick = onChooseOrSwitchExpensesAccount,
+                                onClick = onChooseOrSwitchExpensesDrive,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.testTag("settings_choose_expenses_google_btn")
                             ) {
-                                Text(if (expensesUser == null) "Sign In" else "Switch")
+                                Text(if (isExpensesLinked) "Switch" else "Choose")
                             }
                         }
                     }
                 }
 
-                // Auto-Fetch Expenses Backup Switch
+                if (!driveState.expensesError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = LossRed.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, LossRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = LossRed, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = driveState.expensesError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LossRed
+                            )
+                        }
+                    }
+                }
+
+                // Auto-Fetch & Auto-Sync Expenses on Google Drive Switch
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -168,12 +181,12 @@ fun CloudBackupAndExcelCard(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
-                            "Auto-Fetch Expenses Backup",
+                            "Auto-Fetch & Sync Expenses on Drive",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "Automatically fetch & live-sync latest expense edits across family phones using Account #1",
+                            "Automatically merges & fetches latest expense edits from Account #1 Google Drive",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -185,24 +198,22 @@ fun CloudBackupAndExcelCard(
                     )
                 }
 
-                if (expensesUser != null) {
-                    val activeHousehold = liveSyncState?.activeHousehold
-                    val isExpBusy = liveSyncState?.isBusy == true
+                if (isExpensesLinked) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = onExpensesSyncNow,
-                            enabled = !isExpBusy,
+                            onClick = onExpensesDriveSyncNow,
+                            enabled = !driveState.isExpensesBusy,
                             shape = RoundedCornerShape(24.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(46.dp)
                                 .testTag("expenses_sync_now_btn")
                         ) {
-                            if (isExpBusy) {
+                            if (driveState.isExpensesBusy) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     color = MaterialTheme.colorScheme.onPrimary,
@@ -210,35 +221,54 @@ fun CloudBackupAndExcelCard(
                                 )
                                 Spacer(Modifier.width(6.dp))
                             } else {
-                                Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Text("Fetch & Sync Expenses", fontWeight = FontWeight.Bold)
+                            Text("Back Up & Sync", fontWeight = FontWeight.Bold)
                         }
+                        FilledTonalButton(
+                            onClick = onExpensesDriveRestoreNow,
+                            enabled = !driveState.isExpensesBusy,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .testTag("expenses_restore_drive_btn")
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Restore", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (driveState.expensesLastSyncMillis > 0L) {
+                                val kb = (driveState.expensesLastSizeBytes / 1024L).coerceAtLeast(1L)
+                                "Last Drive sync: ${fmt.format(Date(driveState.expensesLastSyncMillis))} • $kb KB"
+                            } else {
+                                "Folder: Google Drive / WealthManager_Backup • Phone: ${prefs.deviceExpenseMemberLabel}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GainGreen,
+                            modifier = Modifier.weight(1f)
+                        )
                         if (!isRestricted) {
-                            OutlinedButton(
-                                onClick = onSignOutExpensesAccount,
-                                shape = RoundedCornerShape(24.dp),
-                                modifier = Modifier
-                                    .height(44.dp)
-                                    .testTag("settings_expenses_google_sign_out_btn")
+                            TextButton(
+                                onClick = onDisconnectExpensesDrive,
+                                modifier = Modifier.testTag("settings_expenses_google_sign_out_btn")
                             ) {
-                                Text("Sign Out", color = LossRed)
+                                Text("Disconnect", color = LossRed)
                             }
                         }
                     }
-                    Text(
-                        text = if (activeHousehold != null) {
-                            "Synced: ${activeHousehold.name} • ${liveSyncState.syncedCloudCount} expense(s) • This phone: ${prefs.deviceExpenseMemberLabel}"
-                        } else {
-                            "Connected for Expenses sync • This phone: ${prefs.deviceExpenseMemberLabel}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GainGreen
-                    )
                 } else {
                     Text(
-                        text = "Family members can sign into the same Expenses Gmail on different phones while keeping Wealth, Salary & Policies completely separate below.",
+                        text = "Family members can link the same Expenses Gmail on different phones — expenses merge cleanly via Google Drive while Wealth, Salary & Policies stay private in Account #2 below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -247,7 +277,7 @@ fun CloudBackupAndExcelCard(
         }
 
         // =========================================================================
-        // ACCOUNT #2: SEPARATE GOOGLE LOGIN FOR WEALTH, SALARY, POLICIES & ASSETS
+        // ACCOUNT #2: SEPARATE GOOGLE DRIVE FOR WEALTH, SALARY, POLICIES & ASSETS
         // =========================================================================
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -267,13 +297,13 @@ fun CloudBackupAndExcelCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "2. Wealth, Salary & Policies Account",
+                            text = "2. Wealth, Salary & Policies Google Drive",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = if (isRestricted) LossRed else MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Separate private Google login for Wealth, Banks, Investments, Salary, Policies & Loans",
+                            text = "Separate private Google Drive backup for Wealth, Banks, Investments, Salary, Policies & Loans",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -281,26 +311,26 @@ fun CloudBackupAndExcelCard(
                     StatusPill(
                         text = when {
                             isRestricted -> "Locked"
-                            wealthUser != null -> "Private Vault"
+                            isWealthLinked -> "Drive Linked"
                             else -> "Not Linked"
                         },
                         color = when {
                             isRestricted -> LossRed
-                            wealthUser != null -> GainGreen
+                            isWealthLinked -> GainGreen
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
                 }
 
-                // Private Wealth Google Account Row
+                // Private Wealth Google Drive Account Row
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = !isWealthBusy && !isRestricted) {
-                            onChooseOrSwitchWealthAccount()
+                        .clickable(enabled = !driveState.isWealthBusy && !isRestricted) {
+                            onChooseOrSwitchWealthDrive()
                         }
                         .testTag("settings_wealth_google_account_row")
                 ) {
@@ -313,41 +343,63 @@ fun CloudBackupAndExcelCard(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.AccountBalanceWallet,
-                            contentDescription = "Wealth, Salary & Policies Google account",
+                            contentDescription = "Wealth, Salary & Policies Google Drive account",
                             tint = if (isRestricted) LossRed else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(28.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Wealth, Salary & Policy Gmail",
+                                text = "Google Drive Account (Private Wealth)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = when {
                                     isRestricted -> "Locked in Family Member Mode"
-                                    wealthUser != null -> wealthEmail.ifBlank { wealthUser.displayName ?: "Signed in" }
+                                    isWealthLinked -> wealthEmail
                                     else -> "Choose a separate private Google account"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (isWealthAuthLoading) {
+                        if (driveState.isWealthBusy) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else if (!isRestricted) {
                             FilledTonalButton(
-                                onClick = onChooseOrSwitchWealthAccount,
+                                onClick = onChooseOrSwitchWealthDrive,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier.testTag("settings_choose_wealth_google_btn")
                             ) {
-                                Text(if (wealthUser == null) "Sign In" else "Switch")
+                                Text(if (isWealthLinked) "Switch" else "Choose")
                             }
                         }
                     }
                 }
 
-                // Advisory banner if user signed into the exact same Gmail for both Expenses & Wealth
+                if (!driveState.wealthError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = LossRed.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, LossRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = LossRed, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = driveState.wealthError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LossRed
+                            )
+                        }
+                    }
+                }
+
+                // Advisory banner if user linked the exact same Gmail for both Expenses & Wealth
                 if (isSameEmailWarning && !isRestricted) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -362,7 +414,7 @@ fun CloudBackupAndExcelCard(
                         ) {
                             Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = LossRed, modifier = Modifier.size(20.dp))
                             Text(
-                                text = "Both accounts are using $wealthEmail. Tap Switch above to pick a separate private Gmail for Wealth, Salary & Policies so family members sharing the Expenses Gmail cannot access it.",
+                                text = "Both Google Drives are using $wealthEmail. Tap Switch above to pick a separate private Gmail for Wealth, Salary & Policies so family members sharing the Expenses Gmail cannot access it.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LossRed
                             )
@@ -384,7 +436,7 @@ fun CloudBackupAndExcelCard(
                         ) {
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = LossRed, modifier = Modifier.size(20.dp))
                             Text(
-                                text = "Family Member Mode is ON: Only Account #1 (Expenses) is active on this device. Private Wealth, Salary, Policies, and Reset/Restore are locked.",
+                                text = "Family Member Mode is ON: Only Account #1 (Expenses Drive) is active on this device. Private Wealth, Salary, Policies, and Restore/Reset are locked.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LossRed
                             )
@@ -392,50 +444,49 @@ fun CloudBackupAndExcelCard(
                     }
                 }
 
-                // Last Cloud Backup Status Block
+                // Last Google Drive Backup Status Block
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.Top
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CloudDone,
-                        contentDescription = "Last cloud backup",
-                        tint = if (displayMillis > 0L) GainGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        imageVector = Icons.Rounded.Backup,
+                        contentDescription = "Last Google Drive backup",
+                        tint = if (wealthDisplayMillis > 0L) GainGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp).size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Last Private Vault Cloud Backup",
+                            text = "Last Google Drive Backup",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
-                        if (displayMillis > 0L) {
-                            val fmt = SimpleDateFormat("dd MMMM yyyy, hh:mm a", Locale.US)
-                            val kb = (displaySizeBytes / 1024L).coerceAtLeast(1L)
+                        if (wealthDisplayMillis > 0L) {
+                            val kb = (wealthDisplaySize / 1024L).coerceAtLeast(1L)
                             val ownerTag = prefs.lastCloudBackupEmail.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                             Text(
-                                text = "${fmt.format(Date(displayMillis))} • Size: $kb KB$ownerTag",
+                                text = "${fmt.format(Date(wealthDisplayMillis))} • Size: $kb KB$ownerTag",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = GainGreen
                             )
                         } else {
                             Text(
-                                text = "No cloud backup taken yet for Wealth, Salary & Policies.",
+                                text = "No Google Drive backup taken yet for Wealth, Salary & Policies.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Text(
-                            text = "Stays logged in simultaneously alongside your Expenses Gmail. Backs up & auto-fetches encrypted Wealth, Salary Slips, Insurance Policies, Banks, Investments & Loans.",
+                            text = "Saved directly to your Google Drive folder WealthManager_Backup/ (AES-256 encrypted automatically with your Google account — no manual password required).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                // Auto-Fetch Latest Edit switch
+                // Auto-Fetch Latest Drive Edit switch
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -443,38 +494,38 @@ fun CloudBackupAndExcelCard(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
-                            "Auto-Fetch Latest Cloud Edit",
+                            "Auto-Fetch Latest Drive Backup",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            "Automatically downloads newer Wealth, Salary & Policy edits after Google Sign-In",
+                            "Automatically restores newer Wealth, Salary & Policy edits from Google Drive",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
                         checked = prefs.autoFetchCloudBackup,
-                        onCheckedChange = onToggleAutoFetch,
+                        onCheckedChange = onToggleWealthAutoFetch,
                         enabled = !isRestricted,
                         modifier = Modifier.testTag("auto_fetch_cloud_backup_switch")
                     )
                 }
 
-                // Primary Cloud Back Up & Fetch Latest Buttons (Account #2)
+                // Primary Google Drive Back Up & Restore Buttons (Account #2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
-                            if (wealthUser == null) onChooseOrSwitchWealthAccount() else onCloudBackupNow()
+                            if (!isWealthLinked) onChooseOrSwitchWealthDrive() else onWealthDriveBackupNow()
                         },
-                        enabled = !isWealthBusy && !isRestricted,
+                        enabled = !driveState.isWealthBusy && !isRestricted,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("cloud_backup_now_btn")
                     ) {
-                        if (wealthCloudState?.isBusy == true) {
+                        if (driveState.isWealthBusy) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -482,45 +533,45 @@ fun CloudBackupAndExcelCard(
                             )
                             Spacer(Modifier.width(6.dp))
                         } else {
-                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                         }
-                        Text(if (wealthUser == null) "Sign In & Back Up" else "Back Up", fontWeight = FontWeight.Bold)
+                        Text(if (!isWealthLinked) "Link & Back Up" else "Back Up", fontWeight = FontWeight.Bold)
                     }
 
                     FilledTonalButton(
                         onClick = {
-                            if (wealthUser == null) onChooseOrSwitchWealthAccount() else onCloudRestoreLatestNow()
+                            if (!isWealthLinked) onChooseOrSwitchWealthDrive() else onWealthDriveRestoreNow()
                         },
-                        enabled = !isWealthBusy && !isRestricted,
+                        enabled = !driveState.isWealthBusy && !isRestricted,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
                             .testTag("cloud_fetch_latest_btn")
                     ) {
-                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Fetch Latest", fontWeight = FontWeight.SemiBold)
+                        Text("Restore", fontWeight = FontWeight.SemiBold)
                     }
                 }
 
-                if (wealthUser != null && !isRestricted) {
+                if (isWealthLinked && !isRestricted) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Encrypted automatically with Google Account",
+                            text = "Stored in Google Drive / WealthManager_Backup",
                             style = MaterialTheme.typography.labelSmall,
                             color = GainGreen
                         )
                         TextButton(
-                            onClick = onSignOutWealthAccount,
+                            onClick = onDisconnectWealthDrive,
                             modifier = Modifier.testTag("settings_wealth_google_sign_out_btn")
                         ) {
-                            Text("Sign Out Wealth", color = LossRed)
+                            Text("Disconnect", color = LossRed)
                         }
                     }
                 }

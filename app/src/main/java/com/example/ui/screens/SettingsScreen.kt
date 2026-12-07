@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.accounts.AccountManager
+import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,12 +29,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.cloud.getExpensesFirebaseAuth
-import com.example.data.cloud.getWealthFirebaseAuth
-import com.example.data.cloud.onGoogleSignInClicked
-import com.example.data.cloud.signOutGoogle
+import com.example.data.drive.DriveAccountSlot
+import com.example.data.drive.GoogleDriveBackupManager
 import com.example.data.preferences.AppFontOption
 import com.example.data.preferences.ThemeMode
 import com.example.data.security.BiometricCapability
@@ -47,9 +46,7 @@ import com.example.ui.theme.GainGreen
 import com.example.ui.theme.LossRed
 import com.example.ui.theme.fontFamilyFor
 import com.example.ui.viewmodel.DhanVaultViewModel
-import com.example.ui.viewmodel.FamilyLiveSyncViewModel
-import com.example.ui.viewmodel.WealthCloudVaultViewModel
-import com.google.firebase.auth.FirebaseUser
+import com.example.ui.viewmodel.GoogleDriveSyncViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -65,11 +62,8 @@ private enum class SettingsTab(val label: String) {
 @Composable
 fun SettingsScreen(
     viewModel: DhanVaultViewModel,
+    driveSyncViewModel: GoogleDriveSyncViewModel,
     initialTabIndex: Int = 0,
-    expensesUser: FirebaseUser? = null,
-    wealthUser: FirebaseUser? = null,
-    liveSyncViewModel: FamilyLiveSyncViewModel? = null,
-    wealthCloudViewModel: WealthCloudVaultViewModel? = null,
     biometricCapability: BiometricCapability = BiometricCapability(
         BiometricCapabilityStatus.HARDWARE_UNAVAILABLE,
         "Checking..."
@@ -80,10 +74,6 @@ fun SettingsScreen(
     onNavigateToWealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val authScope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-    val expensesAuth = remember { getExpensesFirebaseAuth() }
-    val wealthAuth = remember(context) { getWealthFirebaseAuth(context) }
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val rawTxCount by viewModel.rawTransactions.collectAsStateWithLifecycle()
     val rawAccountsCount by viewModel.rawBankAccounts.collectAsStateWithLifecycle()
@@ -91,8 +81,7 @@ fun SettingsScreen(
     val rawLoansCount by viewModel.rawLoans.collectAsStateWithLifecycle()
     val budgetsCount by viewModel.budgets.collectAsStateWithLifecycle()
     val customCategoryConfigs by viewModel.customCategoryConfigs.collectAsStateWithLifecycle()
-    val liveSyncState = liveSyncViewModel?.uiState?.collectAsStateWithLifecycle()?.value
-    val wealthCloudState = wealthCloudViewModel?.uiState?.collectAsStateWithLifecycle()?.value
+    val driveState by driveSyncViewModel.uiState.collectAsStateWithLifecycle()
 
     var activeTab by remember {
         mutableStateOf(SettingsTab.entries.getOrElse(initialTabIndex) { SettingsTab.QUICK_SETTINGS })
@@ -106,14 +95,39 @@ fun SettingsScreen(
             viewModel.setLastSettingsTab(idx)
         }
     }
-    var isExpensesAuthLoading by remember { mutableStateOf(false) }
-    var isWealthAuthLoading by remember { mutableStateOf(false) }
+    var pickingDriveSlot by remember { mutableStateOf<DriveAccountSlot?>(null) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var showFiscalYearDialog by remember { mutableStateOf(false) }
     var showProfilesAccountsDialog by remember { mutableStateOf(false) }
     var showCategoriesDialog by remember { mutableStateOf(false) }
+
+    val googleAccountPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val slot = pickingDriveSlot
+        pickingDriveSlot = null
+        if (slot != null && result.resultCode == Activity.RESULT_OK) {
+            val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME).orEmpty().trim()
+            if (email.contains("@")) {
+                driveSyncViewModel.onAccountChosen(slot, email)
+            } else {
+                driveSyncViewModel.connectWithoutPreselectedEmail(slot)
+            }
+        }
+    }
+
+    fun launchGoogleDriveAccountPicker(slot: DriveAccountSlot, currentEmail: String) {
+        pickingDriveSlot = slot
+        val pickerIntent = GoogleDriveBackupManager.buildChooseGoogleAccountIntent(currentEmail)
+        runCatching {
+            googleAccountPickerLauncher.launch(pickerIntent)
+        }.onFailure {
+            pickingDriveSlot = null
+            driveSyncViewModel.connectWithoutPreselectedEmail(slot)
+        }
+    }
 
     val exportExcelLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
@@ -242,12 +256,14 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             SettingSwitchRow(
-                                title = "Auto-Fetch Expenses Backup",
-                                subtitle = "Automatically sync & fetch latest expense edits from your Expenses Google Account",
+                                title = "Auto-Fetch Expenses Drive Backup",
+                                subtitle = "Automatically sync & fetch latest expense edits from your Expenses Google Drive",
                                 checked = prefs.autoFetchExpensesSync,
                                 onCheckedChange = { enabled ->
                                     viewModel.setAutoFetchExpensesSync(enabled)
-                                    if (enabled) liveSyncViewModel?.syncExpensesNow()
+                                    if (enabled && prefs.familyExpenseEmail.contains("@")) {
+                                        driveSyncViewModel.syncExpensesDriveNow(allowConsentUi = true)
+                                    }
                                 }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -334,100 +350,57 @@ fun SettingsScreen(
             }
 
             SettingsTab.BACKUP -> {
-                // 1. Two Separate Google Account Logins (Account #1 Expenses + Account #2 Wealth/Salary/Policies) & Save as Excel
+                // Two Separate Google Drive Accounts (Account #1 Expenses + Account #2 Wealth/Salary/Policies) & Save as Excel
                 item {
                     CloudBackupAndExcelCard(
                         prefs = prefs,
-                        expensesUser = expensesUser,
-                        wealthUser = wealthUser,
-                        liveSyncState = liveSyncState,
-                        wealthCloudState = wealthCloudState,
-                        isExpensesAuthLoading = isExpensesAuthLoading,
-                        isWealthAuthLoading = isWealthAuthLoading,
-                        onChooseOrSwitchExpensesAccount = {
-                            isExpensesAuthLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isExpensesAuthLoading = false
-                                    expensesAuth.currentUser?.email?.let { email ->
-                                        viewModel.setFamilyExpenseEmail(email)
-                                    }
-                                    viewModel.showMessage("Expenses Google Account signed in (Account #1).")
-                                },
-                                onAuthError = { err ->
-                                    isExpensesAuthLoading = false
-                                    viewModel.showMessage(err)
-                                },
-                                scope = authScope,
-                                onAuthCancelled = { isExpensesAuthLoading = false },
-                                targetAuth = expensesAuth
+                        driveState = driveState,
+                        onChooseOrSwitchExpensesDrive = {
+                            launchGoogleDriveAccountPicker(
+                                slot = DriveAccountSlot.EXPENSES,
+                                currentEmail = prefs.familyExpenseEmail
                             )
                         },
-                        onSignOutExpensesAccount = {
-                            signOutGoogle(
-                                credentialManager = credentialManager,
-                                scope = authScope,
-                                onBeforeSignOut = { liveSyncViewModel?.detachListenersForSignOut() },
-                                onSignOutComplete = { viewModel.showMessage("Signed out of Expenses Google Account.") },
-                                targetAuth = expensesAuth
-                            )
+                        onDisconnectExpensesDrive = {
+                            driveSyncViewModel.disconnectDriveAccount(DriveAccountSlot.EXPENSES)
                         },
                         onToggleExpensesAutoFetch = { enabled ->
                             viewModel.setAutoFetchExpensesSync(enabled)
-                            if (enabled) liveSyncViewModel?.syncExpensesNow()
+                            if (enabled && prefs.familyExpenseEmail.contains("@")) {
+                                driveSyncViewModel.syncExpensesDriveNow(allowConsentUi = true)
+                            }
                         },
-                        onExpensesSyncNow = {
-                            liveSyncViewModel?.syncExpensesNow()
-                                ?: viewModel.showMessage("Sign in to Account #1 (Expenses) above first.")
+                        onExpensesDriveSyncNow = {
+                            driveSyncViewModel.syncExpensesDriveNow(allowConsentUi = true)
                         },
-                        onChooseOrSwitchWealthAccount = {
+                        onExpensesDriveRestoreNow = {
+                            driveSyncViewModel.restoreExpensesFromDriveNow()
+                        },
+                        onChooseOrSwitchWealthDrive = {
                             if (prefs.isFamilyMemberRestrictedMode) {
-                                viewModel.showMessage("Wealth, Salary & Policies login is locked in Family Member Mode.")
+                                viewModel.showMessage("Wealth, Salary & Policies Google Drive is locked in Family Member Mode.")
                             } else {
-                                isWealthAuthLoading = true
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    onAuthSuccess = {
-                                        isWealthAuthLoading = false
-                                        wealthAuth.currentUser?.email?.let { email ->
-                                            viewModel.setWealthOwnerEmail(email)
-                                        }
-                                        viewModel.showMessage("Wealth, Salary & Policies Google Account signed in (Account #2).")
-                                    },
-                                    onAuthError = { err ->
-                                        isWealthAuthLoading = false
-                                        viewModel.showMessage(err)
-                                    },
-                                    scope = authScope,
-                                    onAuthCancelled = { isWealthAuthLoading = false },
-                                    targetAuth = wealthAuth
+                                launchGoogleDriveAccountPicker(
+                                    slot = DriveAccountSlot.WEALTH,
+                                    currentEmail = prefs.wealthOwnerEmail
                                 )
                             }
                         },
-                        onSignOutWealthAccount = {
-                            signOutGoogle(
-                                credentialManager = credentialManager,
-                                scope = authScope,
-                                onBeforeSignOut = { wealthCloudViewModel?.detachListenersForSignOut() },
-                                onSignOutComplete = { viewModel.showMessage("Signed out of Wealth, Salary & Policies Account.") },
-                                targetAuth = wealthAuth
-                            )
+                        onDisconnectWealthDrive = {
+                            driveSyncViewModel.disconnectDriveAccount(DriveAccountSlot.WEALTH)
                         },
-                        onToggleAutoFetch = { enabled -> viewModel.setAutoFetchCloudBackup(enabled) },
-                        onCloudBackupNow = {
-                            wealthCloudViewModel?.backupWealthToCloudNow()
-                                ?: viewModel.showMessage("Sign in to Account #2 (Wealth, Salary & Policies) above first.")
+                        onToggleWealthAutoFetch = { enabled ->
+                            viewModel.setAutoFetchCloudBackup(enabled)
                         },
-                        onCloudRestoreLatestNow = {
+                        onWealthDriveBackupNow = {
+                            driveSyncViewModel.backupWealthToDriveNow()
+                        },
+                        onWealthDriveRestoreNow = {
                             if (prefs.isFamilyMemberRestrictedMode) {
                                 viewModel.showMessage("Restore is locked in Family Member Mode.")
                             } else {
-                                onConfirmSensitiveAction("Verify identity before fetching & restoring Wealth, Salary & Policy backup") {
-                                    wealthCloudViewModel?.restoreLatestWealthFromCloudNow()
-                                        ?: viewModel.showMessage("Sign in to Account #2 (Wealth, Salary & Policies) above first.")
+                                onConfirmSensitiveAction("Verify identity before restoring Wealth, Salary & Policies from Google Drive") {
+                                    driveSyncViewModel.restoreWealthFromDriveNow()
                                 }
                             }
                         },
@@ -454,13 +427,8 @@ fun SettingsScreen(
                     onOpenCategoriesDialog = { showCategoriesDialog = true },
                     onToggleFamilyMemberRestricted = { wantRestricted ->
                         if (wantRestricted) {
-                            if (wealthUser != null) {
-                                signOutGoogle(
-                                    credentialManager = credentialManager,
-                                    scope = authScope,
-                                    onBeforeSignOut = { wealthCloudViewModel?.detachListenersForSignOut() },
-                                    targetAuth = wealthAuth
-                                )
+                            if (prefs.wealthOwnerEmail.isNotBlank()) {
+                                driveSyncViewModel.disconnectDriveAccount(DriveAccountSlot.WEALTH)
                             }
                             viewModel.setFamilyMemberRestrictedMode(true)
                         } else {
@@ -470,13 +438,8 @@ fun SettingsScreen(
                         }
                     },
                     onSetupFamilyMemberPhone = {
-                        if (wealthUser != null) {
-                            signOutGoogle(
-                                credentialManager = credentialManager,
-                                scope = authScope,
-                                onBeforeSignOut = { wealthCloudViewModel?.detachListenersForSignOut() },
-                                targetAuth = wealthAuth
-                            )
+                        if (prefs.wealthOwnerEmail.isNotBlank()) {
+                            driveSyncViewModel.disconnectDriveAccount(DriveAccountSlot.WEALTH)
                         }
                         viewModel.setFamilyMemberRestrictedMode(enabled = true, alsoExpensesOnly = true)
                     }
