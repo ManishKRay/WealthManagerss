@@ -208,6 +208,7 @@ fun CloudBackupAndExcelCard(
                             onClick = onExpensesDriveSyncNow,
                             enabled = !driveState.isExpensesBusy,
                             shape = RoundedCornerShape(24.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
@@ -224,12 +225,13 @@ fun CloudBackupAndExcelCard(
                                 Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                             }
-                            Text("Back Up & Sync", fontWeight = FontWeight.Bold)
+                            Text("Sync Now", fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                         FilledTonalButton(
                             onClick = onExpensesDriveRestoreNow,
                             enabled = !driveState.isExpensesBusy,
                             shape = RoundedCornerShape(24.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(46.dp)
@@ -237,7 +239,7 @@ fun CloudBackupAndExcelCard(
                         ) {
                             Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Restore", fontWeight = FontWeight.SemiBold)
+                            Text("Restore", fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                     }
 
@@ -399,12 +401,12 @@ fun CloudBackupAndExcelCard(
                     }
                 }
 
-                // Advisory banner if user linked the exact same Gmail for both Expenses & Wealth
+                // Optional info note if user is using the same Gmail for both Expenses & Wealth
                 if (isSameEmailWarning && !isRestricted) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = LossRed.copy(alpha = 0.11f),
-                        border = BorderStroke(1.dp, LossRed.copy(alpha = 0.35f)),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -412,11 +414,16 @@ fun CloudBackupAndExcelCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = LossRed, modifier = Modifier.size(20.dp))
+                            Icon(
+                                Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
                             Text(
-                                text = "Both Google Drives are using $wealthEmail. Tap Switch above to pick a separate private Gmail for Wealth, Salary & Policies so family members sharing the Expenses Gmail cannot access it.",
+                                text = "Using $wealthEmail for both Expenses and Wealth (stored as two separate files in WealthManager_Backup). Tap Switch anytime if you want a separate Gmail for Wealth.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LossRed
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

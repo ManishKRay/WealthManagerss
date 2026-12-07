@@ -2711,30 +2711,25 @@ class DhanVaultViewModel(application: Application) : AndroidViewModel(applicatio
     fun setFamilyExpenseEmail(email: String) = viewModelScope.launch {
         prefsRepo.setFamilyExpenseEmail(email)
         if (email.isNotBlank()) {
-            showMessage("Linked $email as Shared Family Expenses Gmail (same Gmail works across family phones).")
+            showMessage("Linked $email for Expenses Google Drive backup.")
         } else {
-            showMessage("Cleared Shared Family Expenses Gmail link.")
+            showMessage("Disconnected Expenses Google Drive.")
         }
     }
 
     fun setWealthOwnerEmail(email: String) = viewModelScope.launch {
         val clean = email.trim().lowercase(Locale.US)
-        val fam = preferences.value.familyExpenseEmail.trim().lowercase(Locale.US)
-        if (clean.isNotBlank() && fam.isNotBlank() && clean == fam) {
-            showMessage("Wealth Manager must use a separate Gmail from your Shared Family Expenses Gmail ($fam).")
-            return@launch
-        }
         prefsRepo.setWealthOwnerEmail(clean)
         if (clean.isNotBlank()) {
-            showMessage("Linked $clean as Private Wealth Backup Gmail (kept separate from family expenses).")
+            showMessage("Linked $clean for Wealth, Salary & Policies Google Drive backup.")
         } else {
-            showMessage("Cleared Private Wealth Gmail link.")
+            showMessage("Disconnected Wealth Google Drive.")
         }
     }
 
     fun recordCloudBackupMetadata(updatedAtMillis: Long, sizeBytes: Long, email: String) = viewModelScope.launch {
         prefsRepo.recordCloudBackupMetadata(updatedAtMillis, sizeBytes, email)
-        prefsRepo.recordBackupMetadata(sizeBytes, "Cloud ($email)")
+        prefsRepo.recordBackupMetadata(sizeBytes, "Google Drive ($email)")
     }
 
     fun exportFullExcelSheetToUri(uri: Uri) = viewModelScope.launch {
